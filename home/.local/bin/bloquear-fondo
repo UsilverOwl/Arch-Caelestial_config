@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Fondo animado de la pantalla de bloqueo (lo lanza «bloquear» dentro de swaylock-plugin).
+# - hwdec=no: decodifica con el procesador. La decodificación por la gráfica (VA-API)
+#   hacía que mpvpaper se cayera (fallo en libgallium de Mesa) al apagar/encender la
+#   pantalla. Un video de 1440p a 30 fps casi no gasta CPU.
+# - Si aun así se cae, lo vuelve a lanzar en vez de dejar el candado sin fondo.
+#
+# EL BUCLE TIENE QUE PODER TERMINAR. Antes era «while :;» y eso costó caro: el
+# 2026-11-24 el script quedó huérfano al desbloquear (swaylock-plugin muere y
+# systemd adopta al hijo) y estuvo 10,3 HORAS relanzando mpvpaper sobre la capa
+# de fondo, peleándose con el wallpaper del escritorio: se veía como un fondo
+# que se quitaba y se ponía solo. Ahora hay dos frenos independientes:
+#   1. solo continúa mientras swaylock-plugin siga vivo;
+#   2. si mpvpaper se cae 10 veces seguidas, se rinde en vez de insistir.
+VIDEO="$1"
+intentos=0
+
+while pgrep -x swaylock-plugin >/dev/null 2>&1; do
+    arranque=$SECONDS
+    mpvpaper -o "no-audio loop hwdec=no start=$(( RANDOM % 170 ))" '*' "$VIDEO"
+
+    # Si aguantó más de 30 s fue uso normal (lo cerró el desbloqueo), no una
+    # caída: se reinicia el contador para no acumular falsos positivos.
+    (( SECONDS - arranque > 30 )) && intentos=0
+    (( ++intentos >= 10 )) && break
+
+    sleep 1
+done

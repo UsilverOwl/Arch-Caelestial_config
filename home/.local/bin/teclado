@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# teclado — cambia la distribucion del teclado Y TE DICE a cual cambio.
+#
+# ===================================================================
+# POR QUE EXISTE (2026-12-05). Lee esto antes de simplificarlo.
+# ===================================================================
+# El usuario se quedaba fuera de su propia sesion. Secuencia real del 5-dic:
+# tres contrasenas falladas en el candado (06:35:31, 06:36:16, 06:36:24),
+# pam_faillock cerro la cuenta, y acabo reiniciando el equipo a las 06:38
+# para poder entrar.
+#
+# La causa no era la contrasena: habia DOS distribuciones («latam,us») que se
+# conmutaban con Alt+Shift —facilisimo de pulsar sin querer, sobre todo
+# aporreando teclas para despertar la pantalla cuando el ARZOPA suelta el
+# enlace— y el candado de Caelestia NO MUESTRA cual esta activa (no hay nada
+# de xkb ni keymap en modules/lock/*.qml). Resultado: escribia la contrasena
+# con los simbolos cambiados y sin forma de saberlo.
+#
+# Contexto que lo empeora: su teclado FISICO es US (Dell KB216) pero escribe
+# en latam, y usa «us» para los simbolos, que son los que estan impresos.
+#
+# Por que un script y no una opcion de xkb: su teclado NO TIENE tecla Menu, y
+# las demas opciones «grp:...» son combinaciones que tambien se pulsan por
+# accidente (Alt+Shift, Ctrl+Shift, Caps Lock). Un atajo de Hyprland se elige
+# libre —aqui SUPER+K— y ademas permite lo importante: AVISAR. El problema de
+# fondo no era cambiar de teclado, era no saber en cual estabas.
+#
+# Por eso «kb_options» quedo VACIO en hyprland.lua: ninguna combinacion de
+# teclas puede cambiarlo por accidente. Solo este script.
+#
+# Nota: «switchxkblayout» es una orden propia de hyprctl, NO un dispatch, asi
+# que no sufre la trampa del Lua (comparar con 'hl.dsp.dpms'). «all» vale como
+# nombre de dispositivo: asi no hay que enumerar los 7 teclados que ve
+# Hyprland (el raton Logitech y el boton de encendido incluidos).
+#
+#   teclado            pasa al siguiente y avisa
+#   teclado latam      fuerza latinoamericano (indice 0)
+#   teclado us         fuerza US (indice 1)
+#   teclado estado     solo dice en cual estas, sin cambiar nada
+set -uo pipefail
+
+nombre_bonito() {
+    case "$1" in
+        *"Latin American"*) echo "Latinoamericano" ;;
+        *"English (US)"*)   echo "US (inglés)" ;;
+        *)                  echo "$1" ;;
+    esac
+}
+
+activo() {
+    hyprctl -j devices 2>/dev/null | python3 -I -c '
+import json, sys
+d = json.load(sys.stdin)
+for k in d.get("keyboards", []):
+    if k.get("main"):
+        print(k.get("active_keymap", "?")); break
+else:
+    print("?")
+'
+}
+
+avisar() {
+    local n; n="$(nombre_bonito "$(activo)")"
+    notify-send -a teclado -t 2500 "Teclado" "$n"
+    echo "$n"
+}
+
+case "${1:-siguiente}" in
+    estado|--estado) nombre_bonito "$(activo)" ;;
+    latam|0)  hyprctl switchxkblayout all 0 >/dev/null 2>&1; sleep 0.15; avisar ;;
+    us|1)     hyprctl switchxkblayout all 1 >/dev/null 2>&1; sleep 0.15; avisar ;;
+    *)        hyprctl switchxkblayout all next >/dev/null 2>&1; sleep 0.15; avisar ;;
+esac

@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""vigilar-ventanas — anota cada ventana que se abre y se cierra en Hyprland.
+
+POR QUE EXISTE (2026-12-19): algunas apps abren avisos pequenos como ventanas
+normales, y Hyprland los mete en el mosaico partiendo la pantalla en dos. Para
+escribir la regla exacta que los haga flotar hay que saber su clase y su titulo
+reales, y eso solo se ve en el momento en que aparecen.
+
+Escucha los eventos de Hyprland (socket2) y escribe en
+~/.local/state/ventanas-nuevas.log una linea al abrir (app, titulo, tamano,
+si flota, proceso) y otra al cerrar (cuanto vivio). Un aviso tipico vive pocos
+segundos y es pequeno.
+
+Uso:   vigilar-ventanas            (en primer plano; Ctrl+C para parar)
+En segundo plano hasta cerrar sesion:
+       systemd-run --user --unit=vigilar-ventanas python3 -I ~/.local/bin/vigilar-ventanas
+Parar: systemctl --user stop vigilar-ventanas
+"""
+import glob
+import json
+import os
+import socket
+import subprocess
+import time
+
+RUN = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+LOG = os.path.expanduser("~/.local/state/ventanas-nuevas.log")
+
+
+def socket_path():
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    if sig and os.path.exists(f"{RUN}/hypr/{sig}/.socket2.sock"):
+        return f"{RUN}/hypr/{sig}/.socket2.sock"
+    # Desde systemd no llega la variable: se toma la instancia mas reciente.
+    cands = sorted(glob.glob(f"{RUN}/hypr/*/.socket2.sock"), key=os.path.getmtime)
+    if not cands:
+        raise SystemExit("No encuentro el socket de Hyprland.")
+    os.environ["HYPRLAND_INSTANCE_SIGNATURE"] = os.path.basename(os.path.dirname(cands[-1]))
+    return cands[-1]
+
+
+def cliente(direccion):
+    try:
+        salida = subprocess.run(["hyprctl", "clients", "-j"], capture_output=True,
+                                text=True, timeout=5).stdout
+        for c in json.loads(salida):
+            if c.get("address") == direccion:
+                return c
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def proceso(pid):
+    try:
+        with open(f"/proc/{pid}/comm") as f:
+            return f.read().strip()
+    except OSError:
+        return "?"
+
+
+def escribir(linea):
+    os.makedirs(os.path.dirname(LOG), exist_ok=True)
+    with open(LOG, "a") as f:
+        f.write(time.strftime("%Y-%m-%d %H:%M:%S  ") + linea + "\n")
+
+
+def main():
+    abiertas = {}  # direccion -> (momento, clase, titulo)
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(socket_path())
+    escribir("--- vigilante en marcha ---")
+    resto = b""
+    while True:
+        datos = s.recv(65536)
+        if not datos:
+            escribir("--- Hyprland cerro el socket; fin ---")
+            return
+        resto += datos
+        *lineas, resto = resto.split(b"\n")
+        for crudo in lineas:
+            evento, _, arg = crudo.decode(errors="replace").partition(">>")
+            if evento == "openwindow":
+                direccion, ws, clase, titulo = (arg.split(",", 3) + ["", "", "", ""])[:4]
+                direccion = "0x" + direccion
+                time.sleep(0.4)  # que la ventana termine de colocarse
+                c = cliente(direccion)
+                if c:
+                    w, h = c["size"]
+                    escribir(f"ABRE    clase={c['class']!r} titulo={c['title']!r} "
+                             f"clase_inicial={c['initialClass']!r} tam={w}x{h} "
+                             f"flota={'si' if c['floating'] else 'NO'} "
+                             f"xwayland={'si' if c['xwayland'] else 'no'} "
+                             f"proceso={proceso(c['pid'])} escritorio={ws}")
+                else:
+                    escribir(f"ABRE    clase={clase!r} titulo={titulo!r} (se cerro antes de medirla)")
+                abiertas[direccion] = (time.time(), clase, titulo)
+            elif evento == "closewindow":
+                direccion = "0x" + arg
+                if direccion in abiertas:
+                    t0, clase, titulo = abiertas.pop(direccion)
+                    escribir(f"CIERRA  clase={clase!r} titulo={titulo!r} vivio={time.time() - t0:.1f}s")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass

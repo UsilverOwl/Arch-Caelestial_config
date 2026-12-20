@@ -1,0 +1,11 @@
+[Unit]
+Description=Comprueba cada 30 s que sigue habiendo salida de video
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=30s
+AccuracySec=5s
+Unit=pantalla-vigia.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# bloquear-hack — fondo del candado: un salvapantallas de xscreensaver EN VIVO,
+# sin grabar nada. Lo lanza «bloquear» como --command de swaylock-plugin.
+#
+# ===================================================================
+# ¡OJO! NO SIRVE COMO FONDO DEL CANDADO. Probado y fallido el 2026-12-05.
+# ===================================================================
+# Se escribio creyendo que podia ser el --command de swaylock-plugin. NO
+# PUEDE, y la razon es exacta:
+#     Xwayland        necesita  xdg_wm_base / xdg_toplevel  (strings)
+#     swaylock-plugin ofrece    zwlr_layer_shell_v1, y NO xdg_wm_base
+# El compositor anidado de swaylock-plugin solo acepta clientes LAYER-SHELL.
+# Xwayland es un cliente Wayland, si, pero del tipo equivocado: no llega ni a
+# crear su ventana. El usuario lo probo y vio «un fondo grisaceo», que es
+# swaylock-plugin pintando su color por omision al no recibir nada.
+#
+# MORALEJA: «es un cliente Wayland» no basta. Hay que preguntarse CON QUE
+# PROTOCOLO pinta. Por eso mpvpaper (layer-shell) si vale.
+#
+# Para el candado animado, grabar SIGUE siendo obligatorio:
+#     grabar-salvapantallas NOMBRE 180
+#
+# Este script se conserva solo porque «--probar» funciona bien como visor a
+# pantalla completa, y sobre todo para que quede escrito el callejon sin
+# salida y nadie lo vuelva a intentar.
+#
+# ===================================================================
+# COMO FUNCIONA (sirve fuera del candado, no dentro)
+# ===================================================================
+# swaylock-plugin necesita un cliente WAYLAND que pinte el fondo, y los hacks
+# de xscreensaver son X11 puros (ldd: libX11, libGLX, cero «wayland»). De ahi
+# venia la regla «hay que grabarlos a video».
+#
+# Pero XWAYLAND ES UN CLIENTE WAYLAND. Se lanza como --command, crea la
+# superficie del fondo del candado, y el hack dibuja dentro con «-root».
+# Es EXACTAMENTE la tuberia de «grabar-salvapantallas» quitandole el ffmpeg:
+#     Xwayland :9 -fullscreen -geometry 2560x1440   <- cliente Wayland
+#     DISPLAY=:9 molecule -root                     <- el hack, dentro
+#     ffmpeg -f x11grab ...                         <- esto SOBRABA
+# Llevabamos un mes grabando porque el guion de grabacion ya resolvia el
+# problema y no nos dimos cuenta.
+#
+# DETALLE QUE COSTO DESCUBRIR (esta en grabar-salvapantallas): hacen falta
+# «-fullscreen» Y «-geometry» a la vez. Sin -fullscreen, Hyprland encoge la
+# ventana; con -fullscreen pero sin -geometry, sale a 640x480.
+#
+# EL BUCLE TIENE QUE PODER TERMINAR. Misma leccion que «bloquear-fondo»: el
+# 2026-11-24 un «while :;» quedo huerfano al desbloquear y estuvo 10,3 HORAS
+# relanzando el fondo por encima del escritorio. Dos frenos independientes:
+#   1. solo continua mientras swaylock-plugin siga vivo;
+#   2. si el fondo se cae 10 veces seguidas, se rinde.
+#
+# Uso:
+#   bloquear-hack [NOMBRE]            lo normal; sin NOMBRE lee tu eleccion
+#   bloquear-hack --probar [NOMBRE] [SEG]   lo muestra ahora, sin candado
+set -uo pipefail
+HACKS=/usr/lib/xscreensaver
+ESTADO="$HOME/.local/state/salvapantallas-video"
+
+# systemd/swaylock pueden no traer el entorno de Hyprland, y hyprctl sin
+# HYPRLAND_INSTANCE_SIGNATURE falla en silencio (comprobado el 2026-12-05).
+if [[ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
+    _d=$(ls -dt "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/hypr/*/ 2>/dev/null | head -1)
+    [[ -n "${_d:-}" ]] && export HYPRLAND_INSTANCE_SIGNATURE="$(basename "$_d")"
+fi
+
+probar=0; segundos=25
+if [[ "${1:-}" == "--probar" ]]; then probar=1; shift; fi
+
+hack="${1:-}"
+if [[ -z "$hack" ]]; then
+    e=$(head -1 "$ESTADO" 2>/dev/null || true)
+    [[ "${e:-}" == hack:* ]] && hack="${e#hack:}"
+fi
+(( probar )) && [[ -n "${2:-}" ]] && segundos="$2"
+
+if [[ -z "$hack" || ! -x "$HACKS/$hack" ]]; then
+    echo "No se que hack usar. Prueba:  bloquear-hack molecule" >&2
+    exit 1
+fi
+
+# Resolucion real del monitor; si no se puede averiguar, el valor del ARZOPA.
+RES=$(hyprctl -j monitors 2>/dev/null | python3 -I -c '
+import json, sys
+try:
+    ms = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+for m in ms:
+    if m.get("focused") or True:
+        print("%dx%d" % (m["width"], m["height"])); break
+' 2>/dev/null) || RES=""
+[[ -n "$RES" ]] || RES=2560x1440
+
+# Un numero de pantalla X libre: «:9» puede estar ocupado por una grabacion.
+D=""
+for n in $(seq 9 24); do
+    [[ -e "/tmp/.X11-unix/X$n" ]] || { D=":$n"; break; }
+done
+[[ -n "$D" ]] || { echo "No hay numero de pantalla X libre." >&2; exit 1; }
+
+XW=""; HK=""
+limpiar() {
+    [[ -n "${HK:-}" ]] && kill "$HK" 2>/dev/null
+    [[ -n "${XW:-}" ]] && kill "$XW" 2>/dev/null
+    return 0
+}
+trap limpiar EXIT INT TERM
+
+arrancar_fondo() {
+    Xwayland "$D" -fullscreen -geometry "$RES" >/dev/null 2>&1 </dev/null &
+    XW=$!
+    local i
+    for i in $(seq 1 50); do
+        [[ -e "/tmp/.X11-unix/X${D#:}" ]] && break
+        sleep 0.1
+    done
+    [[ -d "/proc/$XW" ]] || return 1
+    DISPLAY="$D" "$HACKS/$hack" -root >/dev/null 2>&1 </dev/null &
+    HK=$!
+    return 0
+}
+
+if (( probar )); then
+    echo "Vista previa de «$hack» a $RES durante $segundos s (pantalla X $D)."
+    arrancar_fondo || { echo "No arranco Xwayland." >&2; exit 1; }
+    sleep "$segundos"
+    exit 0
+fi
+
+intentos=0
+while pgrep -x swaylock-plugin >/dev/null 2>&1; do
+    arranque=$SECONDS
+    if arrancar_fondo; then
+        wait "$XW" 2>/dev/null || true      # mientras Xwayland viva, hay fondo
+    fi
+    kill "${HK:-0}" 2>/dev/null || true
+    (( SECONDS - arranque > 30 )) && intentos=0
+    (( ++intentos >= 10 )) && break
+    sleep 1
+done

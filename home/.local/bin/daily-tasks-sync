@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Trae los cambios del repositorio daily-tasks-app sin pisar nada local.
+#
+# REGLA DE ORO: este script NUNCA debe perder trabajo. Por eso:
+#   - comprueba ANTES si hay cambios locales y, si los hay, no toca nada;
+#   - usa --ff-only, que se niega a fusionar si la historia divergio, en vez
+#     de crear un merge automatico a tus espaldas;
+#   - sale con 0 incluso cuando no hace nada, para que el temporizador no
+#     quede marcado como fallido cada hora; lo que pasa se cuenta en el log.
+#
+# Lo ejecuta daily-tasks-pull.timer al iniciar sesion y cada hora.
+set -u
+
+REPO="$HOME/Proyectos/daily-tasks-app"
+RAMA_POR_DEFECTO="main"
+CAELESTIA="$HOME/.config/quickshell/caelestia"
+ENLACE="$CAELESTIA/modules/dailytasks"
+MARCAS_ESPERADAS=6
+
+decir() { printf '%s\n' "$*"; }   # systemd recoge stdout en el journal
+
+avisar() {
+    decir "$1: $2"
+    command -v notify-send >/dev/null && notify-send -u critical -a "Daily Tasks" "$1" "$2"
+}
+
+# Los dos parches del dashboard viven en la rama local owl-nest del clon de
+# Caelestia y cada bloque anadido lleva el comentario // owl-nest. Si Caelestia
+# se reimporta (su commit raiz es una copia de /etc/xdg/quickshell/caelestia) y
+# el rebase de owl-nest se queda a medias, las marcas desaparecen y el widget
+# deja de salir en el drawer sin ningun error. Esto lo detecta.
+# Se ejecuta en TODAS las salidas (trap EXIT), no solo cuando hubo cambios,
+# porque quien reimporta Caelestia es el pacman/el usuario, no este script.
+comprobar_integracion() {
+    local dir="$CAELESTIA/modules/dashboard" n
+    if [[ -d $dir ]]; then
+        n=$(grep -c 'owl-nest' "$dir/Content.qml" "$dir/Dash.qml" 2>/dev/null |
+            awk -F: '{s += $2} END {print s + 0}')
+        if (( n < MARCAS_ESPERADAS )); then
+            avisar "Integracion del widget perdida" \
+                "Solo $n de $MARCAS_ESPERADAS marcas // owl-nest en el dashboard de Caelestia. Reaplica desktop/caelestia/patches/dashboard.patch o rebasa la rama owl-nest."
+        else
+            decir "Integracion OK: $n marcas // owl-nest."
+        fi
+    fi
+    if [[ -L $ENLACE ]]; then
+        [[ -d $ENLACE ]] || avisar "Enlace del modulo roto" \
+            "$ENLACE apunta a $(readlink "$ENLACE"), que no existe."
+    elif [[ -e $ENLACE ]]; then
+        decir "Aviso: $ENLACE existe pero no es un enlace simbolico al repositorio."
+    else
+        decir "Aviso: no existe $ENLACE; el widget no se cargara."
+    fi
+}
+trap comprobar_integracion EXIT
+
+[[ -d "$REPO/.git" ]] || { decir "No hay repositorio en $REPO; no hago nada."; exit 0; }
+cd "$REPO" || exit 0
+
+# 1. ¿Trabajo sin guardar? Entonces ni me acerco.
+sucio=$(git status --porcelain 2>/dev/null)
+if [[ -n "$sucio" ]]; then
+    decir "Hay cambios locales sin confirmar; NO actualizo. Archivos:"
+    printf '%s\n' "$sucio" | sed 's/^/    /'
+    exit 0
+fi
+
+rama=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+if [[ -z "$rama" ]]; then
+    decir "HEAD esta separado (detached); NO actualizo."
+    exit 0
+fi
+
+antes=$(git rev-parse HEAD)
+
+if ! salida=$(git fetch --quiet origin 2>&1); then
+    decir "No pude contactar con origin (¿sin red o sin credenciales?): $salida"
+    exit 0
+fi
+
+if ! salida=$(git merge --ff-only "origin/$rama" 2>&1); then
+    decir "La historia divergio: --ff-only se niega a fusionar. NO toco nada."
+    decir "Resuelvelo a mano en $REPO. Git dijo: $salida"
+    exit 0
+fi
+
+despues=$(git rev-parse HEAD)
+if [[ "$antes" == "$despues" ]]; then
+    decir "Sin novedades (rama $rama en ${antes:0:8})."
+    exit 0
+fi
+
+decir "Actualizado: ${antes:0:8} -> ${despues:0:8} en la rama $rama."
+git --no-pager log --oneline "$antes..$despues" | sed 's/^/    /'
+
+# El QML solo se recarga al reiniciar el shell (Caelestia lleva
+# settings.watchFiles: false). NO lo reinicio yo: hacerlo mientras trabajas te
+# quitaria la barra de golpe. Solo aviso.
+if git --no-pager diff --name-only "$antes" "$despues" | grep -q '\.qml$'; then
+    decir "Cambio QML: reinicia el shell con  caelestia shell -r"
+    command -v notify-send >/dev/null &&
+        notify-send -a "Daily Tasks" "Daily Tasks actualizado" \
+            "Hay QML nuevo. Reinicia el shell:  caelestia shell -r"
+fi
+exit 0

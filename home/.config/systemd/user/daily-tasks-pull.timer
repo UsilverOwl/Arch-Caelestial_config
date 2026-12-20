@@ -1,0 +1,16 @@
+[Unit]
+Description=Actualiza daily-tasks-app al iniciar sesion y cada hora
+
+[Timer]
+# OnActiveSec cuenta desde que se activa el temporizador, y en una unidad de
+# USUARIO eso ocurre al iniciar sesion. Dos minutos de margen para que la red
+# ya este levantada; si no lo esta, el script lo dice y no rompe nada.
+OnActiveSec=2min
+OnUnitActiveSec=1h
+AccuracySec=1min
+# Persistent=true dispararia una ejecucion de golpe si el equipo estuvo
+# apagado. Aqui no aporta: OnActiveSec ya cubre el arranque de sesion.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,8 @@
+[Unit]
+Description=Trae cambios del repositorio daily-tasks-app (sin pisar nada local)
+Documentation=file:///home/USUARIO/.local/bin/daily-tasks-sync
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/daily-tasks-sync
+# Sin Restart: si falla, ya volvera el temporizador dentro de una hora.

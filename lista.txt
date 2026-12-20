@@ -1,0 +1,96 @@
+# lista.txt — QUÉ entra en este repositorio (lista de permitidos).
+#
+# Formato:  ruta-en-$HOME   [ruta-en-el-repo]
+#   - Si no se pone la segunda columna, se guarda en home/<ruta-en-$HOME>.
+#   - Una ruta que acaba en / es una carpeta entera (sin *.bak*, .git ni cachés).
+#   - Lo que NO está aquí NO se copia nunca. Esa es la protección: para publicar
+#     algo nuevo hay que añadirlo a mano, a conciencia.
+#
+# NUNCA añadir: ~/.local/bin/conectar-wifi-* (credenciales del WiFi de la universidad),
+# ~/.config/dailytasks/ (token de Notion), la configuración de Resilio
+# (rslsync.conf), NetBird, ~/.ssh, NetworkManager, ~/.local/state.
+
+# --- Hyprland ---
+.config/hypr/hyprland.lua
+.config/hypr/hypridle.conf
+.config/hypr/hyprsunset.conf
+.config/hypr/scheme/current.lua
+
+# --- Caelestia (configuración y la versión modificada del shell) ---
+.config/caelestia/shell.json
+.config/caelestia/cli.json
+.config/caelestia/dock.json
+.config/caelestia/monitors/
+.config/quickshell/caelestia/
+
+# --- Terminal, lanzador, temas ---
+.config/kitty/kitty.conf
+.config/kitty/current-theme.conf
+.config/fuzzel/fuzzel.ini
+.config/gtk-3.0/gtk.css
+.config/gtk-3.0/thunar.css
+.config/gtk-4.0/gtk.css
+.config/gtk-4.0/thunar.css
+
+# --- Juegos, vídeo, bloqueo y salvapantallas ---
+.config/MangoHud/MangoHud.conf
+.config/mpv/salvapantallas.conf
+.config/swaylock/config
+.config/xscreensaver/frases-gromacs.txt
+.config/xscreensaver/winduprobot.ad
+
+# --- Audio (parche del jack del ALC245) ---
+.config/wireplumber/wireplumber.conf.d/
+.local/share/wireplumber/scripts/
+
+# --- Servicios de usuario (systemd) ---
+.config/systemd/user/daily-tasks-pull.service
+.config/systemd/user/daily-tasks-pull.timer
+.config/systemd/user/pantalla-vigia.service
+.config/systemd/user/pantalla-vigia.timer
+.config/systemd/user/rslsync.service.d/reiniciar.conf
+
+# --- Scripts propios (~/.local/bin) ---
+.local/bin/actualizar-sistema
+.local/bin/audio
+.local/bin/bloquear
+.local/bin/bloquear-fondo
+.local/bin/bloquear-hack
+.local/bin/cambiar-audio
+.local/bin/candado
+.local/bin/comprobar-eac
+.local/bin/daily-tasks-sync
+.local/bin/estado-candado
+.local/bin/exportar-escritorio
+.local/bin/fondo
+.local/bin/fondo-falta
+.local/bin/frase-gromacs
+.local/bin/grabar
+.local/bin/grabar-salvapantallas
+.local/bin/lanzador
+.local/bin/luz-auto
+.local/bin/medir-cortes
+.local/bin/metricas
+.local/bin/microfono
+.local/bin/modo-juego
+.local/bin/pantalla
+.local/bin/pantalla-modo
+.local/bin/pantalla-vigia
+.local/bin/portal
+.local/bin/proyectar
+.local/bin/pymol-docking
+.local/bin/refresco-auto
+.local/bin/reiniciar-shell
+.local/bin/reparar-escritorio
+.local/bin/resolucion
+.local/bin/salvapantallas
+.local/bin/salvapantallas-ventana
+.local/bin/salvapantallas-video
+.local/bin/teclado
+.local/bin/tema-qt
+.local/bin/ventanas
+.local/bin/vigilar-ventanas
+.local/bin/vmd
+
+# --- Guía (va a docs/ para que se vea en GitHub) ---
+caelestia-hyprland-guia.md   docs/caelestia-hyprland-guia.md

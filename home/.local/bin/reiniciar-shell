@@ -1,0 +1,27 @@
+#!/bin/bash
+# Reinicia la barra/paneles de Caelestia cuando quedan rotos (p. ej. tras un corte de la pantalla).
+
+# OJO (2026-12-03): el candado de Caelestia ES este mismo proceso «qs». Matarlo
+# con la pantalla bloqueada deja la pantalla roja de «lockscreen app died».
+#
+# Pero este atajo (SUPER+SHIFT+R) es el botón de emergencia: NO puede quedar
+# bloqueado por un «candado» colgado. La primera versión miraba el flock de
+# «candado» y se negaba a actuar mientras existiera; con «qs» sordo eso dejó el
+# escritorio irrecuperable, y la negativa llegó además en una notificación que
+# no se podía ver, porque justamente no había barras. Ahora se pregunta por el
+# estado real, con timeout, y solo se respeta un candado de verdad echado.
+"$HOME/.local/bin/estado-candado" 3
+case $? in
+    0)  notify-send -a shell "Reiniciar shell" "Hay un candado echado: no toco «qs»." 2>/dev/null
+        exit 0 ;;
+    2|3)
+        "$HOME/.local/bin/estado-candado" --limpiar ;;
+esac
+
+# «--matar-shell» insiste con KILL si «qs» está colgado y no atiende al TERM.
+"$HOME/.local/bin/estado-candado" --matar-shell
+QS_ICON_THEME=Papirus-Light setsid -f caelestia shell -d >/dev/null 2>&1
+# Si el corte de pantalla mató el fondo, lo vuelve a poner. No vale preguntar
+# si el proceso vive: mpvpaper puede seguir en marcha habiendo perdido su
+# superficie. «fondo-falta» mira las capas. Lo comparte «reparar-escritorio».
+"$HOME/.local/bin/fondo-falta" && "$HOME/.local/bin/fondo" --restaurar

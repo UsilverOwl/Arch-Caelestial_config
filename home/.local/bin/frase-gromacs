@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# frase-gromacs — una frase al azar al estilo «GROMACS reminds you».
+# Fuente: ~/.config/xscreensaver/frases-gromacs.txt   (frase | autor)
+#
+# La usan los robots de xscreensaver (winduprobot) para sus burbujas.
+# Detalle importante: el robot lee el texto como una cinta continua y llena
+# cada burbuja con EXACTAMENTE 10 renglones de ~40 letras. Por eso cada frase
+# sale partida en renglones de 38 y rellenada con renglones vacíos hasta 10:
+# así cada burbuja contiene una frase entera y la siguiente empieza limpia.
+# Con FRASES_SOLO_PROPIAS=1 elige solo entre las frases añadidas por ti.
+F="$HOME/.config/xscreensaver/frases-gromacs.txt"
+exec python3 -I - "$F" "${FRASES_SOLO_PROPIAS:-0}" "${1:-}" <<'PY'
+import random, sys, textwrap
+ruta, solo_propias = sys.argv[1], sys.argv[2] == "1"
+sin_fin = sys.argv[3] == "--sin-fin"
+ANCHO, RENGLONES = 38, 10
+frases, propias, en_propias = [], [], False
+for l in open(ruta, encoding="utf-8"):
+    l = l.rstrip("\n")
+    if l.startswith("# --- MIS FRASES"):
+        en_propias = True
+    if not l.strip() or l.lstrip().startswith("#"):
+        continue
+    (propias if en_propias else frases).append(l)
+# Tus frases salen el 40% de las veces; si no, con ~760 de GROMACS no se verían.
+PROB_PROPIAS = 0.4
+def una():
+    for _ in range(50):
+        if propias and (solo_propias or random.random() < PROB_PROPIAS):
+            l = random.choice(propias)
+        else:
+            l = random.choice(frases)
+        q, _, a = (s.strip() for s in l.partition(" | "))
+        q = q.strip('"“”')   # algunas citas ya traen sus comillas
+        txt = ["GROMACS reminds you:"] + textwrap.wrap(f'"{q}"', ANCHO)
+        if a:
+            txt += textwrap.wrap(f"({a})", ANCHO)
+        if len(txt) <= RENGLONES:
+            break
+    sys.stdout.write("\n".join(txt + [""] * (RENGLONES - len(txt))) + "\n")
+
+# Con --sin-fin (lo que usan los robots) entrega frases una tras otra para
+# siempre: si la orden terminara, el robot deja de hablar al rato.
+import time
+try:
+    while True:
+        una(); sys.stdout.flush()
+        if not sin_fin:
+            break
+        time.sleep(0.2)
+except (BrokenPipeError, KeyboardInterrupt):
+    sys.stderr.close()   # quien leía se fue: terminar en silencio
+PY

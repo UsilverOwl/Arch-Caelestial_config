@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""resolucion — cambia la resolucion de la pantalla conectada, adaptandose a ella.
+
+POR QUE EXISTE
+La regla generica de hyprland.lua usa mode = "highrr", que significa "la
+frecuencia mas alta", NO "la mejor imagen". En una pantalla 4K que ofrece
+3840x2160@60 y 1920x1080@120, highrr elige 1080p@120 y la pantalla estira ese
+1080p a su panel 4K: se ve pixelado. (El usuario, 2026-12-10, con una TV 4K por HDMI.)
+
+Este guion NO lleva modos fijos: lee availableModes de la salida que este
+conectada y construye los perfiles sobre la marcha. Asi funciona igual con el
+ARZOPA, con una TV 4K o con un proyector que nunca hayamos visto.
+
+TRAMPAS QUE CUBRE
+- hl.monitor NO valida nada: un modo que el panel no admita se acepta en
+  silencio y puede dejarte sin imagen. Aqui solo se aplican modos de la lista.
+- hl.monitor tampoco devuelve error, asi que se verifica despues.
+- hyprctl keyword monitor NO funciona con la configuracion en Lua; lo que
+  funciona en caliente es hyprctl eval 'hl.monitor({...})'.
+
+AVISO: cada cambio es un modeset, el evento que precedio al apagon en seco del
+9-dic a las 17:20. No lo pulses en rafaga.
+"""
+import json, os, re, subprocess, sys, time
+
+ESTADO = os.path.join(os.environ.get("XDG_STATE_HOME",
+                      os.path.expanduser("~/.local/state")), "resolucion-actual")
+PERFILES = ("nitido", "fluido", "grande", "ligero")
+
+# Etiqueta y explicacion de cada perfil, para el menu.
+ETIQUETAS = {
+    "nitido": ("Máxima resolución", "la imagen más nítida que admita el panel"),
+    "fluido": ("Máxima frecuencia", "los Hz más altos, aunque baje la resolución"),
+    "grande": ("Todo más grande",   "hasta 1920 de ancho: menos carga de GPU"),
+    "ligero": ("Ligero / proyector", "lo mínimo decente, ≥ 1280x720"),
+}
+
+# Tope de refresco por pantalla, con su razon. Medido, no supuesto:
+# el ARZOPA por USB-C establece el enlace a 180 Hz pero lo pierde en
+# minutos (2026-12-04, probado incluso con cargador de pared). 120 es su
+# techo real. Sin entrada en esta tabla, no se aplica tope.
+# Solo la entrada USB-C (ese numero de serie del EDID). La entrada HDMI del
+# mismo panel es "GWD ARZOPA 0000002167386" y ahi 144 Hz estan verificados:
+# HDMI no negocia alt-mode ni lleva corriente, es el enlace estable.
+TOPES = ((r"GWD ARZOPA 2022110200001", 120),)
+
+
+def sh(args):
+    return subprocess.run(args, capture_output=True, text=True).stdout
+
+
+def avisar(titulo, cuerpo=""):
+    print(titulo, cuerpo)
+    if sh(["sh", "-c", "command -v notify-send"]).strip():
+        subprocess.run(["notify-send", "-a", "resolucion", titulo, cuerpo])
+
+
+def monitores():
+    try:
+        return json.loads(sh(["hyprctl", "monitors", "-j"]) or "[]")
+    except json.JSONDecodeError:
+        return []
+
+
+def salida_activa():
+    for m in monitores():
+        if not m.get("disabled"):
+            return m
+    return None
+
+
+def tope_de(mon):
+    desc = mon.get("description", "") or ""
+    for patron, hz in TOPES:
+        if re.search(patron, desc):
+            return hz
+    return None
+
+
+def modos(mon):
+    """availableModes -> lista de (ancho, alto, hz, cadena), ya con el tope."""
+    fuera = []
+    for s in mon.get("availableModes", []):
+        g = re.match(r"(\d+)x(\d+)@([\d.]+)", s)
+        if g:
+            fuera.append((int(g[1]), int(g[2]), float(g[3]), s))
+    hz_max = tope_de(mon)
+    if hz_max:
+        seguros = [m for m in fuera if m[2] <= hz_max + 0.5]
+        if seguros:
+            return seguros
+    return fuera
+
+
+def escala_para(ancho, alto):
+    """Escala que deja el escritorio logico en un tamano usable Y entero.
+
+    Entero importa: una escala que deja medio pixel logico produce bordes
+    borrosos en Wayland. Se comprueba de verdad, no se asume.
+    """
+    validas = [c for c in (2.0, 1.75, 1.6, 1.5, 1.25, 1.2, 1.0)
+               if (ancho / c).is_integer() and (alto / c).is_integer()]
+    if not validas:
+        return 1.0
+    # 1600 de ancho logico es el escritorio que ya usa: ni letra enorme ni diminuta.
+    return min(validas, key=lambda c: abs(ancho / c - 1600))
+
+
+def elegir(ms, perfil):
+    """nitido = mas pixeles (la resolucion manda sobre los Hz). Es el
+                equivalente a mode="highres" de hyprland.lua.
+       fluido = mas Hz (y, a igualdad de Hz, la mayor resolucion). Es el
+                equivalente a mode="highrr" de hyprland.lua.
+       grande = lo mejor que no pase de 1920 de ancho: todo se ve mas grande
+                y la GPU trabaja menos.
+       ligero = la resolucion mas pequena que siga siendo >= 1280x720."""
+    if perfil == "nitido":
+        return max(ms, key=lambda m: (m[0] * m[1], m[2]))
+    if perfil == "fluido":
+        return max(ms, key=lambda m: (m[2], m[0] * m[1]))
+    if perfil == "grande":
+        medianos = [m for m in ms if m[0] <= 1920]
+        return max(medianos or ms, key=lambda m: (m[0] * m[1], m[2]))
+    chicos = [m for m in ms if m[0] >= 1280 and m[1] >= 720]
+    return min(chicos or ms, key=lambda m: (m[0] * m[1], -m[2]))
+
+
+def aplicar(perfil):
+    mon = salida_activa()
+    if not mon:
+        avisar("resolucion", "Hyprland no responde o no hay salida activa.")
+        return 1
+    ms = modos(mon)
+    if not ms:
+        avisar("resolucion", f"{mon['name']} no informa de modos disponibles.")
+        return 1
+
+    ancho, alto, hz, _ = elegir(ms, perfil)
+    esc = escala_para(ancho, alto)
+    modo = f"{ancho}x{alto}@{hz:g}"
+    sal = mon["name"]
+
+    subprocess.run(["hyprctl", "eval",
+                    f'hl.monitor({{ output = "{sal}", mode = "{modo}", '
+                    f'position = "auto", scale = {esc} }})'],
+                   capture_output=True)
+
+    time.sleep(1)
+    ahora = next((m for m in monitores() if m["name"] == sal), None)
+    if not ahora:
+        avisar("resolucion", f"{sal} desaparecio tras el cambio.")
+        return 1
+
+    real = f"{ahora['width']}x{ahora['height']}@{ahora['refreshRate']:.0f}"
+    logico = f"{round(ahora['width']/ahora['scale'])}x{round(ahora['height']/ahora['scale'])}"
+    acertado = ahora["width"] == ancho and ahora["height"] == alto
+
+    with open(ESTADO, "w") as f:
+        f.write(perfil)
+
+    avisar(f"Resolución: {perfil}" + ("" if acertado else "  (NO se aplicó)"),
+           f"{sal} → {real}, escala {ahora['scale']}\nescritorio lógico {logico}")
+    return 0 if acertado else 1
+
+
+def estado():
+    mon = salida_activa()
+    if not mon:
+        print("sin salida activa")
+        return 1
+    ms = modos(mon)
+    print(f"salida activa: {mon['name']}  ({mon.get('description','')})")
+    print(f"ahora: {mon['width']}x{mon['height']}@{mon['refreshRate']:.2f} "
+          f"escala {mon['scale']} → lógico "
+          f"{round(mon['width']/mon['scale'])}x{round(mon['height']/mon['scale'])}")
+    print(f"perfil guardado: {open(ESTADO).read().strip() if os.path.exists(ESTADO) else '(ninguno)'}")
+    print("lo que elegiría cada perfil en ESTA pantalla:")
+    for p in PERFILES:
+        a, al, hz, _ = elegir(ms, p)
+        e = escala_para(a, al)
+        print(f"  {p:7s} {a}x{al}@{round(hz)} Hz  escala {e}  → lógico "
+              f"{round(a/e)}x{round(al/e)}")
+    return 0
+
+
+def previsualizar(ms, perfil):
+    """Qué modo y escala saldrían para este perfil en LA pantalla de ahora."""
+    a, al, hz, _ = elegir(ms, perfil)
+    e = escala_para(a, al)
+    return a, al, hz, e
+
+
+def menu():
+    """Selector con fuzzel, al estilo del de fondos (SUPER+SHIFT+W).
+
+    Muestra el modo REAL que aplicaría cada perfil en la pantalla conectada, no
+    etiquetas abstractas: en una TV 4K y en el ARZOPA las cifras son distintas.
+    """
+    mon = salida_activa()
+    if not mon:
+        avisar("resolucion", "No hay salida activa.")
+        return 1
+    ms = modos(mon)
+    if not ms:
+        avisar("resolucion", f"{mon['name']} no informa de modos disponibles.")
+        return 1
+
+    actual = (mon["width"], mon["height"], round(mon["refreshRate"]))
+    lineas = []
+    for perf in PERFILES:
+        a, al, hz, e = previsualizar(ms, perf)
+        titulo, _ = ETIQUETAS[perf]
+        marca = "● " if (a, al, round(hz)) == actual else "  "
+        lineas.append(f"{marca}{titulo}   {a}x{al}@{round(hz)} Hz  ·  lógico "
+                      f"{round(a/e)}x{round(al/e)}")
+
+    if not sh(["sh", "-c", "command -v fuzzel"]).strip():
+        avisar("resolucion", "fuzzel no está instalado; uso el ciclo.")
+        return ciclar()
+
+    r = subprocess.run(
+        ["fuzzel", "--dmenu", "--index", "--prompt", "Pantalla ❯ ",
+         "--width", "52", "--lines", str(len(PERFILES)),
+         "--font", "CaskaydiaCove Nerd Font:size=13",
+         "--background", "f4f6faf5"],
+        input="\n".join(lineas), capture_output=True, text=True)
+    elegido = r.stdout.strip()
+    if not elegido.isdigit():
+        return 0           # cancelado con Esc: no se toca nada
+    return aplicar(PERFILES[int(elegido)])
+
+
+def ciclar():
+    prev = open(ESTADO).read().strip() if os.path.exists(ESTADO) else PERFILES[-1]
+    i = (PERFILES.index(prev) + 1) % len(PERFILES) if prev in PERFILES else 0
+    return aplicar(PERFILES[i])
+
+
+def main():
+    arg = sys.argv[1] if len(sys.argv) > 1 else "menu"
+    if arg == "estado":
+        return estado()
+    if arg in PERFILES:
+        return aplicar(arg)
+    if arg in ("", "menu"):
+        return menu()
+    if arg == "ciclo":
+        return ciclar()
+    print("uso: resolucion [menu|ciclo|nitido|fluido|grande|ligero|estado]")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

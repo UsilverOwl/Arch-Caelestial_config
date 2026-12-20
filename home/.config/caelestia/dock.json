@@ -1,0 +1,16 @@
+{
+    "activado": true,
+    "mostrarAbiertas": true,
+    "pinned": [
+        "com.vivaldi.Vivaldi",
+        "org.kde.dolphin",
+        "kitty",
+        "org.zotero.Zotero",
+        "org.onlyoffice.desktopeditors",
+        "md.obsidian.Obsidian",
+        "com.spotify.Client",
+        "io.github.focustimerhq.FocusTimer"
+    ],
+    "tamanoIcono": 32,
+    "tono": "auto"
+}

@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# fondo-falta — ¿hay alguna pantalla activa sin fondo dibujado?
+#     0 = sí, falta en alguna (hay que reponerlo)
+#     1 = está en todas (o es una ausencia intencionada)
+#
+# POR QUÉ NO VALE «pgrep -x mpvpaper» (2026-12-03): el proceso puede seguir
+# vivo habiendo perdido su superficie de capa tras un corte del monitor. El
+# proceso existe, pero en esa pantalla ya no dibuja nadie y asoma el fondo
+# propio de Hyprland. Lo que hay que mirar es la CAPA, no el proceso.
+#
+# Excepción: con «-s», mpvpaper se cierra a propósito cuando queda tapado y
+# deja un vigilante «mpvpaper-holder» que lo revive. Si está el vigilante, la
+# ausencia de capa es intencionada.
+set -u
+pgrep -x mpvpaper-holder >/dev/null && exit 1
+python3 - <<'PY'
+import json, subprocess, sys
+def h(*a):
+    return json.loads(subprocess.run(["hyprctl", *a, "-j"],
+                      capture_output=True, text=True).stdout or "{}")
+mons = [m["name"] for m in h("monitors") if not m.get("disabled")]
+capas = h("layers")
+falta = [m for m in mons
+         if not any(l.get("namespace") == "mpvpaper"
+                    for niv in capas.get(m, {}).get("levels", {}).values()
+                    for l in niv)]
+sys.exit(0 if falta else 1)
+PY

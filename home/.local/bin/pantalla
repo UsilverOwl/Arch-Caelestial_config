@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# ──────────────────────────────────────────────────────────────────────────
+#  pantalla — apaga y enciende la pantalla con red de seguridad para el ARZOPA
+#
+#  POR QUE EXISTE (2026-12-04)
+#  El tercer escalon de inactividad de Caelestia hacia "dpms off" a los 20
+#  min y la pantalla NO volvia con ninguna tecla: habia que apagar y encender
+#  el monitor. El ARZOPA es un panel portatil por USB-C y, al cortarsele la
+#  senal de video, duerme y SUELTA EL ENLACE DisplayPort. Cuando Hyprland
+#  manda "dpms on" ya no hay enlace que encender.
+#
+#  Este script sustituye a las acciones "dpms off"/"dpms on" de shell.json y
+#  anade dos cosas:
+#
+#   1. Al apagar, PARA EL VIDEO del salvapantallas antes. Sospecha razonada:
+#      el video sigue sonando por debajo del candado, asi que el dpms off
+#      llegaba con un mpv dibujando a pantalla completa. En amdgpu eso es
+#      buen candidato a dejar el enlace colgado.
+#
+#   2. Al encender, si el monitor no vuelve, escala:
+#        a) dpms enable
+#        b) hyprctl reload   (sin root; seguro: el autoarranque esta dentro
+#           de hl.on("hyprland.start") y no se re-ejecuta al recargar)
+#        c) sudo -n /usr/local/bin/redetectar-pantalla  (fuerza al kernel a
+#           re-sondear las salidas DP escribiendo "detect" en sysfs)
+#      Cuando el enlace vuelve, el manejador hl.on("monitor.added") de
+#      hyprland.lua lanza "reparar-escritorio" y repone barras y fondo solo.
+#
+#  OJO: con la configuracion en Lua, "hyprctl dispatch dpms on" NO funciona
+#  (lo interpreta como Lua y da error de sintaxis). Hay que usar la forma
+#  hl.dsp.dpms({ action = "enable" }).
+#
+#  SEGURO POR DISENO: "apagar" se NIEGA a apagar si la via de recuperacion
+#  con root no esta instalada, para no repetir el cuelgue. Instalar:
+#      sudo install -o root -g root -m 755 redetectar-pantalla /usr/local/bin/
+#      sudo install -o root -g root -m 440 99-pantalla-redetectar /etc/sudoers.d/
+#
+#  Uso:
+#    pantalla apagar          apagar (lo llama la inactividad)
+#    pantalla encender        encender con recuperacion escalonada
+#    pantalla estado          diagnostico
+#    pantalla probar [seg]    apaga N segundos y recupera (prueba supervisada)
+# ──────────────────────────────────────────────────────────────────────────
+set -uo pipefail
+
+AYUDANTE=/usr/local/bin/redetectar-pantalla
+SALIDA=DP-2
+SYSFS=/sys/class/drm/card1-${SALIDA}/status
+
+dpms() {  # $1 = enable | disable
+    hyprctl dispatch "hl.dsp.dpms({ action = \"$1\" })" >/dev/null 2>&1
+}
+
+encendida() {
+    # Encendida = Hyprland cree que el dpms esta activo Y el kernel sigue
+    # viendo el monitor conectado. Las dos condiciones importan: el fallo
+    # tipico es dpmsStatus=true con el enlace caido.
+    [[ "$(cat "$SYSFS" 2>/dev/null)" == connected ]] || return 1
+    hyprctl -j monitors 2>/dev/null \
+        | grep -q '"dpmsStatus": *true' || return 1
+}
+
+esperar() {  # $1 = intentos de 0,3 s
+    local i
+    for ((i = 0; i < ${1:-10}; i++)); do
+        encendida && return 0
+        sleep 0.3
+    done
+    return 1
+}
+
+hay_recuperacion() {
+    [[ -x "$AYUDANTE" ]] && sudo -n "$AYUDANTE" --comprobar >/dev/null 2>&1
+}
+
+avisar() {
+    notify-send -a pantalla -u "${2:-normal}" "Pantalla" "$1" 2>/dev/null || true
+}
+
+case "${1:-estado}" in
+apagar)
+    if ! hay_recuperacion; then
+        avisar "No apago la pantalla: falta instalar $AYUDANTE y su regla de sudo. Sin eso el ARZOPA no volveria." critical
+        echo "Falta la via de recuperacion; no apago. Ver la cabecera de este script." >&2
+        # Aun asi se para el video: ahorra CPU y no cuesta nada.
+        "$HOME/.local/bin/salvapantallas-video" parar >/dev/null 2>&1 || true
+        exit 1
+    fi
+    # Primero el video, despues el dpms (ver el punto 1 de la cabecera).
+    "$HOME/.local/bin/salvapantallas-video" parar >/dev/null 2>&1 || true
+    sleep 0.5
+    dpms disable
+    ;;
+
+encender)
+    dpms enable
+    esperar 10 && exit 0
+
+    echo "No volvio con dpms; recargando la configuracion de Hyprland…" >&2
+    hyprctl reload >/dev/null 2>&1
+    dpms enable
+    esperar 10 && exit 0
+
+    echo "Sigue sin volver; forzando el re-sondeo de las salidas DP…" >&2
+    if sudo -n "$AYUDANTE" >/dev/null 2>&1; then
+        sleep 1
+        dpms enable
+        esperar 20 && exit 0
+    fi
+
+    avisar "No pude recuperar la pantalla. Apaga y enciende el monitor." critical
+    exit 1
+    ;;
+
+probar)
+    seg="${2:-5}"
+    echo "Apago la pantalla $seg s y la recupero. No toques nada."
+    hay_recuperacion || echo "AVISO: la via con root NO esta instalada." >&2
+    dpms disable
+    sleep "$seg"
+    "$0" encender
+    if encendida; then echo "✓ volvio"; else echo "✗ NO volvio"; fi
+    ;;
+
+estado)
+    printf '  %-26s %s\n' "salida $SALIDA (kernel):" "$(cat "$SYSFS" 2>/dev/null || echo '?')"
+    printf '  %-26s %s\n' "dpms segun Hyprland:" \
+        "$(hyprctl -j monitors 2>/dev/null | grep -o '"dpmsStatus": *[a-z]*' | head -1 | awk '{print $2}')"
+    printf '  %-26s %s\n' "ayudante root:" \
+        "$([[ -x $AYUDANTE ]] && echo instalado || echo 'FALTA')"
+    printf '  %-26s %s\n' "sudo sin contrasena:" \
+        "$(hay_recuperacion && echo si || echo 'NO')"
+    printf '  %-26s %s\n' "en conjunto:" \
+        "$(encendida && echo encendida || echo 'apagada o sin enlace')"
+    ;;
+
+*)
+    sed -n '/^#  Uso:/,/^# ─\{10,\}/p' "$0" | sed 's/^#\s\?//'
+    exit 2
+    ;;
+esac

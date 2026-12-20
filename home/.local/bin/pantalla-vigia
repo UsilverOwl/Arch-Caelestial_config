@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# pantalla-vigia — rescata la sesion cuando el ARZOPA se va y NO vuelve.
+#
+# ===================================================================
+# QUE PROBLEMA RESUELVE, Y CUAL NO (2026-12-05)
+# ===================================================================
+# NO resuelve los cortes: esos son fisicos (ver «pantalla-modo» y la guia) y
+# se arreglan solos en uno o dos segundos. Lo que resuelve es el caso MALO,
+# visto dos veces el 3-dic: TODOS los conectores DRM pasan a «disconnected»,
+# Hyprland se muda a su salida virtual «FALLBACK» y la sesion sigue viva pero
+# sin salir por ningun cable. Pantalla negra de dos minutos, a ciegas, y en
+# una de esas ocasiones hubo que reiniciar.
+#
+# Ahi NO sirve pulsar teclas ni mover el raton: el monitor no esta dormido,
+# esta ausente. Lo unico que lo trae de vuelta es forzar que el kernel
+# re-sondee el conector, y eso necesita root:
+#     echo detect > /sys/class/drm/card*-DP-*/status
+# Por eso existe /usr/local/bin/redetectar-pantalla (root:root 755) con su
+# regla en /etc/sudoers.d/99-pantalla-redetectar. El ayudante vive FUERA del
+# home a proposito: un NOPASSWD sobre un script que el usuario puede editar
+# equivale a regalar root.
+#
+# PRUDENCIA: no se re-sondea a la primera. Un corte normal vuelve solo, y
+# forzar un sondeo encima de una reconexion en curso es pedir problemas. Hay
+# que ver la ausencia DOS veces seguidas y luego esperar antes de reintentar.
+set -uo pipefail
+
+# systemd NO hereda el entorno de Hyprland, y «hyprctl» sin
+# HYPRLAND_INSTANCE_SIGNATURE no encuentra la instancia (comprobado el
+# 2026-12-05: falla en silencio, que es lo peor). Se deduce del directorio mas
+# reciente de $XDG_RUNTIME_DIR/hypr. Sin esto, la deteccion de FALLBACK no
+# funcionaria y nadie se enteraria: el chequeo de sysfs seguiria valiendo,
+# pero habriamos perdido media red de seguridad creyendo tenerla entera.
+if [[ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
+    _d=$(ls -dt "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/hypr/*/ 2>/dev/null | head -1)
+    [[ -n "${_d:-}" ]] && export HYPRLAND_INSTANCE_SIGNATURE="$(basename "$_d")"
+fi
+
+AYUDANTE=/usr/local/bin/redetectar-pantalla
+ESPERA_TRAS_INTENTO=60      # s sin volver a intentarlo
+MARCA="${XDG_RUNTIME_DIR:-/tmp}/pantalla-vigia.ultimo"
+
+hay_salida() {
+    local f
+    for f in /sys/class/drm/card*-DP-*/status /sys/class/drm/card*-HDMI-*/status; do
+        [[ -e "$f" ]] || continue
+        [[ "$(cat "$f" 2>/dev/null)" == connected ]] && return 0
+    done
+    return 1
+}
+
+# Hyprland en su salida virtual es el otro sintoma del mismo problema.
+en_fallback() {
+    hyprctl -j monitors 2>/dev/null | grep -q '"name": *"FALLBACK"'
+}
+
+reciente() {
+    local u ahora
+    u=$(cat "$MARCA" 2>/dev/null) || return 1
+    ahora=$(date +%s)
+    (( ahora - ${u:-0} < ESPERA_TRAS_INTENTO ))
+}
+
+# Sin el ayudante no hay nada que hacer: salir en silencio, no molestar.
+[[ -x "$AYUDANTE" ]] || exit 0
+
+if hay_salida && ! en_fallback; then
+    exit 0
+fi
+
+# Segunda opinion: un corte normal ya habra vuelto en 5 s.
+sleep 5
+if hay_salida && ! en_fallback; then
+    exit 0
+fi
+
+reciente && exit 0
+
+date +%s > "$MARCA"
+sudo -n "$AYUDANTE" >/dev/null 2>&1
+logger -t pantalla-vigia "sin salida de video: re-sondeados los conectores DRM"
+
+# Darle un momento y avisar del resultado (la notificacion se vera cuando
+# vuelva la imagen, que es justo cuando es util).
+sleep 4
+if hay_salida; then
+    notify-send -a pantalla -t 6000 "Pantalla recuperada" \
+        "El monitor se habia desconectado del todo. Se forzo un re-sondeo y volvio."
+else
+    notify-send -u critical -a pantalla -t 10000 "Pantalla sin señal" \
+        "Ningun conector responde. Desenchufa y vuelve a enchufar el cable; NO reinicies: la sesion sigue viva."
+fi

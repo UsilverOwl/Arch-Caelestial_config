@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# salvapantallas — mirar y elegir los salvapantallas de xscreensaver.
+#
+#   salvapantallas                 lista todos con su descripción
+#   salvapantallas buscar texto    filtra la lista (por nombre o descripción)
+#   salvapantallas pacman          abre uno en una ventana (ciérrala para salir)
+#   salvapantallas paseo [seg]     los muestra uno tras otro (Ctrl+C para parar)
+#   salvapantallas paseo [seg] pacman glmatrix flurry   …solo esos
+set -uo pipefail
+DIR=/usr/lib/xscreensaver
+CFG=/usr/share/xscreensaver/config
+
+listar() {
+  python3 -I - "$CFG" "${1:-}" <<'PY'
+import glob, re, sys
+cfg, filtro = sys.argv[1], sys.argv[2].lower()
+filas = []
+for f in sorted(glob.glob(f"{cfg}/*.xml")):
+    t = open(f, encoding="utf-8", errors="replace").read()
+    nombre = f.rsplit("/", 1)[1][:-4]
+    d = re.search(r"<_description>(.*?)</_description>", t, re.S)
+    desc = " ".join(d.group(1).split()) if d else ""
+    desc = re.split(r"(?<=\.)\s", desc)[0][:70]   # solo la primera frase
+    if filtro and filtro not in nombre.lower() and filtro not in desc.lower():
+        continue
+    filas.append((nombre, desc))
+for n, d in filas:
+    print(f"  {n:<20} {d}")
+print(f"\n  {len(filas)} salvapantallas. Para ver uno:  salvapantallas NOMBRE")
+PY
+}
+
+ver() {
+  local h="$DIR/$1"
+  [[ -x "$h" ]] || { echo "No existe «$1». Busca el nombre con:  salvapantallas buscar $1"; exit 1; }
+  echo "▶ $1  (cierra la ventana o pulsa Ctrl+C para salir)"
+  "$h" 2>/dev/null
+}
+
+paseo() {
+  local seg="${1:-8}"; shift || true
+  local lista=("$@")
+  if (( ${#lista[@]} == 0 )); then
+    mapfile -t lista < <(ls "$CFG" | sed 's/\.xml$//')
+  fi
+  echo "Paseo: ${#lista[@]} salvapantallas, $seg s cada uno. Ctrl+C para parar."
+  echo "Apunta los nombres que te gusten."
+  for n in "${lista[@]}"; do
+    [[ -x "$DIR/$n" ]] || continue
+    printf '  ▶ %-20s' "$n"
+    timeout "$seg" "$DIR/$n" >/dev/null 2>&1
+    echo
+  done
+}
+
+case "${1:-}" in
+  "")      listar ;;
+  buscar)  listar "${2:-}" ;;
+  paseo)   shift; paseo "$@" ;;
+  -h|--help) sed -n '2,9p' "$0" ;;
+  *)       ver "$1" ;;
+esac

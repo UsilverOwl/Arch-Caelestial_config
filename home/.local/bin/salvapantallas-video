@@ -1,0 +1,359 @@
+#!/usr/bin/env bash
+# salvapantallas-video — protector de pantalla: ocupa la pantalla entera
+# cuando llevas un rato sin tocar el equipo.
+#
+# Admite DOS clases de salvapantallas:
+#   a) VIDEO grabado (.mp4/.mkv/.webm en ~/.local/share/wallpapers), con mpv.
+#   b) HACK EN VIVO: uno de los ~298 de xscreensaver, corriendo de verdad.
+#
+# ===================================================================
+# POR QUE EXISTEN LOS DOS (2026-12-04). Lee esto antes de simplificarlo.
+# ===================================================================
+# Los hacks de xscreensaver 6.15 son clientes X11 PUROS: enlazan libX11 y
+# libGLX y NADA de Wayland (comprobado con ldd sobre molecule, glmatrix y
+# winduprobot: cero coincidencias de «wayland»). Eso tiene dos consecuencias
+# DISTINTAS, y conviene no confundirlas:
+#
+#   · En la PANTALLA DE BLOQUEO no se pueden usar, y no por el X11: el candado
+#     es una superficie del propio shell (Caelestia) y solo admite imagen
+#     (modules/lock/LockSurface.qml -> Config.lock.useWallpaper). Ahi no cabe
+#     ni un hack ni un video.
+#   · En el SALVAPANTALLAS si. Esta etapa es una ventana normal a pantalla
+#     completa, y XWayland le da al hack el X11 que necesita. Medido el
+#     2026-12-04: molecule -> xwayland=true, clase «Molecule», ~20 % de un
+#     nucleo, 1,1 % de RAM.
+#
+# Asi que GRABAR A VIDEO ya NO es obligatorio. Era la herencia de cuando el
+# candado era swaylock-plugin: alli el fondo tenia que ser un cliente WAYLAND,
+# y un video reproducido era el unico camino. Grabar sigue siendo util para
+# gastar menos GPU o para llevarse la animacion a otra maquina, pero para
+# verla aqui no hace falta.
+#
+# VENTAJA EXTRA del hack en vivo: siendo X11 no puede activar el inhibidor de
+# inactividad de Wayland, que es justo lo que le arruinaba la vida a mpv (ver
+# el comentario largo de --stop-screensaver mas abajo).
+#
+#   10 min sin tocar nada -> este script (video o hack)
+#   15 min                -> candado de Caelestia (contrasena)
+#   20 min                -> pantalla apagada
+# Quien dispara esos tiempos es Caelestia: ~/.config/caelestia/shell.json,
+# general.idle.timeouts. El 'returnAction' del primero llama a 'parar'.
+#
+# Uso:
+#   salvapantallas-video            arranca (lo llama la inactividad)
+#   salvapantallas-video parar      lo quita (lo llama returnAction y candado)
+#   salvapantallas-video elegir     MENU: videos grabados + los 298 hacks
+#   salvapantallas-video probar [s] lo muestra ahora (25 s por omision) y lo quita
+#
+# Lo elegido se guarda en ~/.local/state/salvapantallas-video, una sola linea:
+#   /home/USUARIO/.local/share/wallpapers/winduprobot-bloqueo.mp4   (video)
+#   hack:molecule                                                 (en vivo)
+#
+# Para grabar un video a partir de un hack (ya opcional):
+#   grabar-salvapantallas NOMBRE 180      (3 min SIN TOCAR NADA: si mueves el
+#                                          raton la animacion se congela)
+# y queda en ~/.local/share/wallpapers/NOMBRE-bloqueo.mp4, listo en el menu.
+
+set -u
+DIR="$HOME/.local/share/wallpapers"
+HACKS=/usr/lib/xscreensaver
+CFG=/usr/share/xscreensaver/config
+ESTADO="$HOME/.local/state/salvapantallas-video"
+PID="${XDG_RUNTIME_DIR:-/tmp}/salvapantallas-video.pid"
+# Registro de fallos. Antes el error del hack se iba a /dev/null y cuando
+# «molecule» no arrancaba (6-dic-2026) no habia forma de saber por que.
+REG="$HOME/.local/state/salvapantallas.log"
+anotar() { printf '%s  %s\n' "$(date '+%F %T')" "$*" >> "$REG"; }
+POR_OMISION="$DIR/winduprobot-bloqueo.mp4"
+
+elegido() { head -1 "$ESTADO" 2>/dev/null; }
+
+video_actual() {
+    local v; v=$(elegido)
+    [[ -n "$v" && "$v" != hack:* && -f "$v" ]] && { echo "$v"; return; }
+    echo "$POR_OMISION"
+}
+
+# --- parar -----------------------------------------------------------------
+# Nunca 'pkill -f mpv' ni 'pkill -f molecule': mataria el reproductor o la
+# ventana que estes usando. Solo el PID que arranco este script, y solo si
+# sigue siendo ese proceso. Como ahora el proceso puede ser mpv O un hack, el
+# fichero de PID guarda DOS campos separados por tabulador:
+#     52339<TAB>/usr/lib/xscreensaver/molecule
+# El segundo es la «guarda»: un texto que TIENE que aparecer en el
+# /proc/PID/cmdline para que se le mande la senal. Asi, si el PID se reciclo
+# para otro programa, no lo tocamos.
+# PERIODO DE GRACIA. Caelestia dispara su «returnAction» (= este mismo script
+# con «parar») EN EL MISMO SEGUNDO que el «idleAction», y mataba el hack recien
+# nacido con SIGTERM (medido el 6-dic-2026, estado=143). Nadie «vuelve» 0,3 s
+# despues de que arranque el salvapantallas: esa orden es espuria y se ignora.
+# Esto SOLO es seguro desde que existe salvapantallas-ventana: el envoltorio
+# sale solo con cualquier tecla, asi que ignorar el parar falso no deja nada
+# pegado en pantalla.  Para saltarselo a mano:  salvapantallas-video parar --forzar
+GRACIA=5
+parar() {
+    local linea p guarda nacido forzar=no
+    [[ "${1:-}" == --forzar ]] && forzar=si
+    anotar "parar: lo llama PID $PPID -> $(tr '\0\n' '  ' < /proc/$PPID/cmdline 2>/dev/null | tr -s ' ' | cut -c1-70)"
+    linea=$(cat "$PID" 2>/dev/null) || { rm -f "$PID"; return 0; }
+    p=${linea%%$'\t'*}
+    guarda=${linea#*$'\t'}
+    # Compatibilidad con el formato viejo (solo el PID, sin tabulador): ahi la
+    # guarda era implicitamente el mpv con --title=salvapantallas-video.
+    [[ "$guarda" == "$linea" ]] && guarda="salvapantallas-video"
+    # Tercer campo (si existe): el momento del arranque.
+    nacido=${linea##*$'\t'}
+    guarda=${guarda%%$'\t'*}
+    if [[ "$forzar" == no && "$nacido" =~ ^[0-9]+$ ]] &&
+       (( $(date +%s) - nacido < GRACIA )); then
+        anotar "parar: IGNORADO, el salvapantallas tiene $(( $(date +%s) - nacido )) s (gracia de ${GRACIA}s)"
+        return 0
+    fi
+    if [[ -n "${p:-}" ]] && [[ -r "/proc/$p/cmdline" ]] &&
+       grep -qa -- "$guarda" "/proc/$p/cmdline"; then
+        kill "$p" 2>/dev/null
+    fi
+    rm -f "$PID"
+}
+
+# --- arrancar un hack en vivo ----------------------------------------------
+# ===================================================================
+# PONER EL HACK A PANTALLA COMPLETA: cuatro trampas, todas medidas el
+# 2026-12-04. Si algun dia esto deja de funcionar, empieza por aqui.
+# ===================================================================
+# 1. 'hyprctl keyword windowrule "fullscreen, class:^(Molecule)$"' responde
+#    «unknown request». Con la configuracion en Lua, Hyprland NO acepta
+#    keyword por hyprctl. La via de las reglas de ventana esta cerrada.
+# 2. Los despachos clasicos tampoco: 'hyprctl dispatch fullscreen 0' se
+#    interpreta como codigo Lua y da error de sintaxis (es la misma trampa
+#    que 'dpms on', ver ~/.local/bin/pantalla). La forma buena es
+#    hl.dsp.<grupo>.<orden>(tabla). Ojo: 'hl.dsp.fullscreen' es nil; vive en
+#    el grupo 'window'.
+# 3. 'hl.dsp.window.fullscreen' CONMUTA: lo llame tres veces seguidas y acabo
+#    encendido. Para un script eso es inservible. El bueno es
+#    'hl.dsp.window.fullscreen_state', que FIJA el estado y es idempotente:
+#    internal = 2, client = 2  ->  pantalla completa de verdad.
+# 4. NO se puede apuntar por clase. El hack 'glmatrix' no produce la clase
+#    'Glmatrix' sino 'GLMatrix', y cada hack elige la suya sin regla fija.
+#    Se apunta por PID, que Hyprland acepta como «pid:N».
+# Y una cosa mas: XWayland tarda en mapear la ventana. Hay que ESPERAR a que
+# Hyprland la vea antes de enfocarla; si no, el foco se queda donde estaba y
+# pondrias a pantalla completa la ventana equivocada.
+arrancar_hack() {
+    local n="$1" bin="$HACKS/$1" p i
+    if [[ ! -x "$bin" ]]; then
+        notify-send -u critical "Salvapantallas" "No existe el hack «$n»"
+        exit 1
+    fi
+    local env="$HOME/.local/bin/salvapantallas-ventana"
+    if [[ ! -x "$env" ]]; then
+        notify-send -u critical "Salvapantallas" \
+            "Falta salvapantallas-ventana. Recompila: gcc -O2 -o ~/.local/bin/salvapantallas-ventana ~/.local/src/salvapantallas-ventana.c -lX11"
+        exit 1
+    fi
+    mkdir -p "${REG%/*}"
+    local err; err=$(mktemp -p "${XDG_RUNTIME_DIR:-/tmp}" hack-err.XXXXXX)
+    # El envoltorio crea la ventana, mete el hack dentro con --window-id y sale
+    # con cualquier tecla o movimiento. Sin el, el hack no lee el teclado y se
+    # queda pegado (medido el 6-dic-2026).
+    "$env" "$bin" >/dev/null 2>"$err" &
+    p=$!
+    # Tercer campo: el momento del arranque, para el periodo de gracia.
+    printf '%s\t%s\t%s\n' "$p" "salvapantallas-ventana" "$(date +%s)" > "$PID"
+    anotar "arranco $n dentro del envoltorio, PID $p"
+    local mapeada=no
+    for i in $(seq 1 60); do
+        hyprctl -j clients 2>/dev/null | grep -q "\"pid\": *$p\b" && { mapeada=si; break; }
+        sleep 0.1
+    done
+
+    # Dos fallos DISTINTOS, y antes se confundian en un solo mensaje:
+    #  (a) el proceso murio  -> fallo del hack (sin GL, sin memoria, sin X)
+    #  (b) sigue vivo pero su ventana nunca aparecio en Hyprland -> el foco
+    #      iria a la ventana equivocada y la pondrias a pantalla completa.
+    if [[ ! -d "/proc/$p" ]]; then
+        local causa st
+        causa=$(tail -n 3 "$err" 2>/dev/null | tr '\n' ' ')
+        wait "$p" 2>/dev/null; st=$?
+        case "$st" in
+            143) st="$st (SIGTERM: ALGUIEN LO MATO)" ;;
+            137) st="$st (SIGKILL: alguien lo mato a la fuerza)" ;;
+            0)   st="$st (salida limpia por su cuenta)" ;;
+        esac
+        anotar "FALLO: $n murio. estado=$st stderr: ${causa:-(vacio)}"
+        rm -f "$PID" "$err"
+        notify-send -u critical "Salvapantallas" \
+            "El hack «$n» no arranco. ${causa:-Sin mensaje; mira $REG}"
+        exit 1
+    fi
+    if [[ "$mapeada" == no ]]; then
+        anotar "FALLO: $n vive (PID $p) pero su ventana no se mapeo en 6 s"
+        kill "$p" 2>/dev/null; rm -f "$PID" "$err"
+        notify-send -u critical "Salvapantallas" \
+            "El hack «$n» arranco pero su ventana no aparecio; lo cerre para no enfocar otra cosa."
+        exit 1
+    fi
+    rm -f "$err"
+
+    hyprctl dispatch "hl.dsp.focus({ window = \"pid:$p\" })" >/dev/null 2>&1
+    hyprctl dispatch 'hl.dsp.window.fullscreen_state({ internal = 2, client = 2 })' \
+        >/dev/null 2>&1
+}
+
+# --- arrancar un video -----------------------------------------------------
+arrancar_video() {
+    local v="$1"
+    [[ -f "$v" ]] || { notify-send "Salvapantallas" "No existe $v"; exit 1; }
+    # ---------------------------------------------------------------
+    # --stop-screensaver=no ES IMPRESCINDIBLE. Lee esto antes de quitarlo.
+    # ---------------------------------------------------------------
+    # mpv, por omision, ACTIVA un inhibidor de inactividad de Wayland
+    # mientras reproduce («Enabling idle inhibitor» a los 0,099 s en su
+    # registro). Para un reproductor normal tiene todo el sentido: no quieres
+    # que se te apague la pantalla viendo una pelicula. Para un SALVAPANTALLAS
+    # es un bucle que se come la cola:
+    #
+    #   1. 10 min sin tocar nada -> Caelestia lanza este script -> mpv.
+    #   2. mpv activa el inhibidor de inactividad.
+    #   3. Los IdleMonitor de Caelestia tienen «respectInhibitors: true», asi
+    #      que el compositor les dice «ya no esta inactivo».
+    #   4. Eso dispara el «returnAction» del propio temporizador de 10 min,
+    #      que es... «salvapantallas-video parar». mpv muerto en ~2 s.
+    #   5. Sin inhibidor, los contadores vuelven a correr; lo unico que se
+    #      llega a ver es que a los 20 min se apaga la pantalla.
+    #
+    # Sintoma exacto que reporto el usuario: «no hay screensaver como tal y se
+    # apaga la pantalla». El salvapantallas se suicidaba al arrancar.
+    # (Los hacks en vivo no tienen este problema: son X11 y no pueden pedir
+    # el inhibidor de Wayland.)
+    #
+    # hwdec=no: con VA-API mpv/mpvpaper se caia con SIGSEGV en libgallium.
+    # title: asi se distingue del mpv normal en 'hyprctl clients'.
+    mpv --fullscreen --loop-file=inf --no-audio --hwdec=no \
+        --stop-screensaver=no \
+        --really-quiet --no-osc --no-osd-bar --cursor-autohide=always \
+        --title="salvapantallas-video" --input-conf="$HOME/.config/mpv/salvapantallas.conf" \
+        "$v" &
+    printf '%s\t%s\n' "$!" "salvapantallas-video" > "$PID"
+}
+
+arrancar() {
+    parar
+    local e; e="$(elegido)"
+    if [[ "$e" == hack:* ]]; then
+        arrancar_hack "${e#hack:}"
+    else
+        arrancar_video "$(video_actual)"
+    fi
+}
+
+# --- menu ------------------------------------------------------------------
+# Primero los videos grabados, despues los 298 hacks con su descripcion. El
+# punto ● marca el puesto ahora. fuzzel filtra escribiendo, asi que la lista
+# larga no molesta: se abre con 18 lineas visibles.
+elegir() {
+    local entradas sel n ext
+    entradas=$(DIRV="$DIR" ACTUAL="$(elegido)" HACKS="$HACKS" CFG="$CFG" \
+        python3 -I - <<'PY'
+import glob, os, re
+dirv   = os.environ["DIRV"]
+actual = os.environ["ACTUAL"]
+hacks  = os.environ["HACKS"]
+cfg    = os.environ["CFG"]
+
+filas = []   # (clave guardada, etiqueta mostrada, icono)
+
+for f in sorted(glob.glob(dirv + "/*.mp4") + glob.glob(dirv + "/*.mkv")
+                + glob.glob(dirv + "/*.webm")):
+    n = os.path.basename(f).rsplit(".", 1)[0]
+    filas.append((f, "video · " + n, "video-x-generic"))
+
+for f in sorted(glob.glob(cfg + "/*.xml")):
+    n = os.path.basename(f)[:-4]
+    if not os.access(os.path.join(hacks, n), os.X_OK):
+        continue
+    t = open(f, encoding="utf-8", errors="replace").read()
+    m = re.search(r"<_description>(.*?)</_description>", t, re.S)
+    d = " ".join(m.group(1).split()) if m else ""
+    d = re.split(r"(?<=\.)\s", d)[0][:58]
+    filas.append(("hack:" + n, "{} — {}".format(n, d),
+                  "preferences-desktop-screensaver"))
+
+out = []
+for clave, etiqueta, icono in filas:
+    marca = "● " if clave == actual else "  "
+    out.append("{}{}\0icon\x1f{}".format(marca, etiqueta, icono))
+print("\n".join(out), end="")
+PY
+)
+    [[ -z "$entradas" ]] && { notify-send "Salvapantallas" "Lista vacia"; exit 1; }
+
+    sel=$(printf '%s' "$entradas" | fuzzel --dmenu --prompt="Salvapantallas: " \
+            --lines 18 --width 68 --icon-theme Papirus-Light) || exit 0
+
+    sel="${sel#● }"; sel="${sel#  }"
+    if [[ "$sel" == "video · "* ]]; then
+        n="${sel#video · }"
+        for ext in mp4 mkv webm; do
+            [[ -f "$DIR/$n.$ext" ]] && { echo "$DIR/$n.$ext" > "$ESTADO"; break; }
+        done
+        notify-send -a salvapantallas -t 3000 "Salvapantallas" "Ahora: video $n"
+    else
+        n="${sel%% *}"                       # el nombre es el primer campo
+        if [[ -x "$HACKS/$n" ]]; then
+            echo "hack:$n" > "$ESTADO"
+            notify-send -a salvapantallas -t 3000 "Salvapantallas" \
+                "Ahora: $n (en vivo)"
+        else
+            notify-send -u critical "Salvapantallas" "No reconozco «$sel»"
+        fi
+    fi
+}
+
+mkdir -p "$HOME/.config/mpv" "$(dirname "$ESTADO")"
+# Cualquier tecla o clic quita el VIDEO, por si la inactividad no llegara a
+# llamar a 'parar'. Un hack en vivo no lee el teclado: ahi la salida normal es
+# el returnAction de Caelestia, y la de emergencia, SUPER+C (cerrar ventana),
+# que funciona porque los atajos los atiende el compositor, no la ventana.
+#
+# OJO con «ANY_UNICODE» (medido el 2026-12-03): Wayland entrega, al dar el
+# foco a una ventana nueva, la LISTA DE TECLAS QUE SIGUEN PULSADAS en ese
+# momento, y mpv las toma como pulsaciones recien hechas. En el registro se vio
+#     key code=0x67 'g' down  ->  'quit'
+# porque la ventana se abrio mientras se escribia. Por eso «probar» espera un
+# momento antes de arrancar (ver mas abajo): si no, se cierra al instante y
+# parece que mpv esta roto.
+cat > "$HOME/.config/mpv/salvapantallas.conf" <<'CONF'
+ANY_UNICODE quit
+ESC         quit
+MBTN_LEFT   quit
+MBTN_RIGHT  quit
+CONF
+
+case "${1:-arrancar}" in
+    parar|--parar|stop) parar "${2:-}" ;;
+    elegir|--elegir)    elegir ;;
+    probar|--probar)
+        # Espera a que suelte las teclas con las que acaba de escribir la
+        # orden: si llegan a mpv, «ANY_UNICODE quit» lo cierra al instante.
+        #
+        # ===============================================================
+        # Y SE PARA SOLO. Esto no es un adorno: es un arreglo del 2026-12-04.
+        # ===============================================================
+        # Un hack en vivo NO lee el teclado: es un cliente X11 sin manejador
+        # de eventos, pensado para que lo gobierne el demonio de xscreensaver.
+        # Con el video no importaba («ANY_UNICODE quit» lo cerraba con
+        # cualquier tecla). Con un hack, una vista previa podria quedarse en
+        # pantalla PARA SIEMPRE, porque aqui no hay «returnAction» de
+        # Caelestia que la quite: no la disparo la inactividad, la disparaste
+        # tu a mano. La unica salida seria SUPER+C, y eso hay que saberlo.
+        # Asi que la vista previa lleva reloj. En el uso normal (inactividad)
+        # esto no aplica: ahi el returnAction la quita con cualquier tecla.
+        seg="${2:-25}"
+        sleep 1
+        arrancar
+        ( sleep "$seg"; "$0" parar ) >/dev/null 2>&1 &
+        echo "Vista previa de $seg s. Para cortarla antes:  salvapantallas-video parar"
+        ;;
+    *)                  arrancar ;;
+esac

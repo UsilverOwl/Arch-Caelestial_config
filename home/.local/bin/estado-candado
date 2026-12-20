@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# estado-candado — responde a UNA sola pregunta, con código de salida:
+#
+#     0  la pantalla está bloqueada y el shell contesta
+#     1  no está bloqueada
+#     2  no hay shell («qs» no existe): pantalla roja de lockdead
+#     3  el shell existe pero NO CONTESTA (colgado)
+#
+# ===================================================================
+# POR QUÉ EXISTE (2026-12-03, tras dejar al usuario sin escritorio).
+# ===================================================================
+# «reparar-escritorio» y «reiniciar-shell» usaban como testigo el flock de
+# «candado»: si alguien lo tenía cogido, se daba por hecho que la pantalla
+# estaba bloqueada y se aplazaba la reparación. Error de razonamiento: eso
+# comprueba que el script VIVE, no que la pantalla esté bloqueada.
+#
+# Lo que pasó, medido en vivo a las 14:10 del 3-dic:
+#   1. El ARZOPA se fue (TODOS los conectores DRM en «disconnected»).
+#   2. «qs» sobrevivió al viaje, pero sin superficies y con la IPC muerta.
+#   3. «candado» preguntó «caelestia shell lock isLocked»... y esa llamada
+#      se quedó colgada 89 s (y seguiría). Sin timeout no vuelve nunca.
+#   4. Con «candado» colgado, su flock quedó cogido PARA SIEMPRE.
+#   5. «reparar-escritorio» aplazó la reparación. «reiniciar-shell»
+#      (SUPER+SHIFT+R) avisó «hay un candado echado: no toco qs» —en una
+#      notificación que no se podía ver, porque no había barras—.
+#   Resultado: escritorio sin paneles, imposible de arreglar. Solo reiniciar.
+#
+# Moraleja, y es general: NUNCA preguntes por IPC sin timeout, y no uses la
+# existencia de un proceso como prueba de un estado. Pregunta por el estado.
+set -u
+
+reapar_sondas() {
+    # «timeout» mata al «caelestia» de Python, pero su nieto «qs ... ipc call»
+    # puede quedarse colgado. Se barren por PID comprobando /proc (nunca
+    # «pkill -f», que acabaría matando a quien ejecuta este script).
+    local pid cmd
+    for pid in $(pgrep -x qs 2>/dev/null); do
+        cmd=$( { tr '\0' ' ' < "/proc/$pid/cmdline"; } 2>/dev/null ) || continue
+        [[ "$cmd" == *"ipc call"* ]] || continue
+        (( $(ps -o etimes= -p "$pid" 2>/dev/null || echo 0) > 20 )) &&
+            kill -KILL "$pid" 2>/dev/null
+    done
+}
+
+matar_candado_colgado() {
+    # CUIDADO, y esto costó una shell muerta mientras se probaba: no basta con
+    # buscar «candado» DENTRO de la línea de órdenes. Cualquier proceso que
+    # mencione la ruta —el propio script que llama a esta función, una orden
+    # escrita a mano, un «grep»— encajaría y moriría. Es el mismo peligro que
+    # «pkill -f» con un patrón que aparece en la propia orden.
+    #
+    # Así que se compara campo por campo: «candado» se ejecuta siempre como
+    # «bash /home/USUARIO/.local/bin/candado», o sea argv[1] EXACTAMENTE igual a
+    # su ruta. Y nunca se tocan ni este proceso ni su padre.
+    local ruta="$HOME/.local/bin/candado"
+    local pid argv
+    for pid in $(pgrep -x bash 2>/dev/null); do
+        (( pid == $$ || pid == PPID )) && continue
+        { mapfile -d '' -t argv < "/proc/$pid/cmdline"; } 2>/dev/null || continue
+        [[ "${argv[1]:-}" == "$ruta" ]] || continue
+        kill -TERM "$pid" 2>/dev/null
+    done
+    sleep 0.3
+    for pid in $(pgrep -x bash 2>/dev/null); do
+        (( pid == $$ || pid == PPID )) && continue
+        { mapfile -d '' -t argv < "/proc/$pid/cmdline"; } 2>/dev/null || continue
+        [[ "${argv[1]:-}" == "$ruta" ]] || continue
+        kill -KILL "$pid" 2>/dev/null
+    done
+    rm -f "${XDG_RUNTIME_DIR:-/tmp}/candado.activo"
+    reapar_sondas
+}
+
+matar_shell() {
+    # A un «qs» colgado un TERM puede no llegarle nunca (si está parado, queda
+    # pendiente; si está en un bucle sin atender señales, lo ignora). Se le da
+    # la oportunidad de salir bien y, si sigue ahí, se insiste con KILL.
+    pkill -x qs 2>/dev/null
+    for _ in 1 2 3 4; do
+        pgrep -x qs >/dev/null || return 0
+        sleep 0.5
+    done
+    pkill -KILL -x qs 2>/dev/null
+    sleep 0.5
+}
+
+case "${1:-}" in
+    --limpiar)      matar_candado_colgado; exit 0 ;;
+    --matar-shell)  matar_shell;           exit 0 ;;
+esac
+
+ESPERA="${1:-3}"
+
+pgrep -x qs >/dev/null || exit 2
+
+# --foreground para que el timeout funcione aunque este script no tenga
+# terminal propia; --kill-after por si «caelestia» ignora el TERM.
+respuesta=$(timeout --foreground --kill-after=1 "$ESPERA" \
+            caelestia shell lock isLocked 2>/dev/null)
+rc=$?
+if (( rc == 124 || rc == 137 )); then
+    reapar_sondas
+    exit 3
+fi
+case "$respuesta" in
+    true)  exit 0 ;;
+    false) exit 1 ;;
+    *)     exit 3 ;;   # respuesta vacía o inesperada: tampoco contesta
+esac

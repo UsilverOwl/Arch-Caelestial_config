@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Alterna la salida de audio entre todas las disponibles (jack del mini-PC ↔ monitor…)
+# y mueve a la nueva salida los sonidos que ya están sonando. Atajo: SUPER+SHIFT+A.
+mapfile -t salidas < <(pactl list short sinks | cut -f2)
+(( ${#salidas[@]} )) || { notify-send -i audio-card "Audio" "No hay salidas de audio"; exit 1; }
+actual=$(pactl get-default-sink)
+
+siguiente=${salidas[0]}
+for i in "${!salidas[@]}"; do
+    [[ ${salidas[i]} == "$actual" ]] && siguiente=${salidas[(i+1) % ${#salidas[@]}]}
+done
+
+pactl set-default-sink "$siguiente"
+# Los programas que ya suenan también se pasan a la nueva salida
+for s in $(pactl list short sink-inputs | cut -f1); do
+    pactl move-sink-input "$s" "$siguiente" 2>/dev/null
+done
+
+# Nombre bonito para el aviso
+desc=$(pactl --format=json list sinks 2>/dev/null |
+       python3 -c "import json,sys; print(next(s['description'] for s in json.load(sys.stdin) if s['name']=='$siguiente'))" 2>/dev/null)
+case "$siguiente" in
+    *hdmi*|*DisplayPort*) icono=video-display;   nombre="Monitor ARZOPA" ;;
+    *analog*)             icono=audio-headphones; nombre="Audífonos / parlantes (jack)" ;;
+    *bluez*)              icono=bluetooth;        nombre="Bluetooth" ;;
+    *)                    icono=audio-speakers;   nombre="" ;;
+esac
+notify-send -i "$icono" -h string:x-canonical-private-synchronous:audio \
+    "🔊 ${nombre:-$desc}" "${nombre:+$desc}"

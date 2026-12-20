@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# medir-cortes — cuenta las desconexiones del ARZOPA para saber si un cambio
+# fisico (cable, cargador, frecuencia) sirvio de algo o solo lo parecia.
+#
+# POR QUE EXISTE (2026-12-04): llevamos un mes cambiando cosas del monitor sin
+# una cifra con la que comparar. Las desconexiones las registra Hyprland en su
+# propio log, no en el journal:
+#     /run/user/1000/hypr/<instancia>/hyprland.log
+#     drm: Connector DP-2 disconnected
+# El log se borra en cada arranque de Hyprland, asi que la marca guarda
+# tambien el arranque: si cambio, avisa de que la comparacion no vale.
+#
+#   medir-cortes marcar     fija el punto de partida (hazlo tras cada cambio)
+#   medir-cortes            cuantos cortes desde la marca, y a que ritmo
+#   medir-cortes historico  todos los cortes de esta sesion de Hyprland
+set -uo pipefail
+MARCA="$HOME/.local/state/medir-cortes"
+LOG=$(ls -t /run/user/1000/hypr/*/hyprland.log 2>/dev/null | head -1)
+[[ -n "$LOG" ]] || { echo "No encuentro el log de Hyprland."; exit 1; }
+
+cuenta() { grep -c 'Connector .* disconnected' "$LOG" 2>/dev/null || echo 0; }
+modo()   { hyprctl -j monitors 2>/dev/null | python3 -I -c \
+             'import json,sys
+for m in json.load(sys.stdin): print("%s %sx%s@%.0f"%(m["name"],m["width"],m["height"],m["refreshRate"]))' \
+             2>/dev/null | paste -sd' ' -; }
+
+case "${1:-ver}" in
+  marcar)
+    mkdir -p "$(dirname "$MARCA")"
+    printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$(cuenta)" "$LOG" "$(modo)" > "$MARCA"
+    echo "Marca puesta: $(date '+%H:%M:%S'), $(cuenta) cortes acumulados, modo $(modo)."
+    echo "Vuelve en unas horas y ejecuta:  medir-cortes"
+    ;;
+  historico)
+    echo "Cortes en esta sesion de Hyprland: $(cuenta)"
+    echo "Hyprland lleva levantado: $(ps -o etimes= -p "$(pgrep -x Hyprland | head -1)" 2>/dev/null | tr -d ' ') s"
+    ;;
+  *)
+    [[ -f "$MARCA" ]] || { echo "No hay marca. Pon una con:  medir-cortes marcar"; exit 1; }
+    IFS=$'\t' read -r t0 c0 log0 modo0 < "$MARCA"
+    if [[ "$log0" != "$LOG" ]]; then
+      echo "AVISO: Hyprland se reinicio desde la marca, el log es otro."
+      echo "La comparacion no vale. Pon una marca nueva."
+      exit 1
+    fi
+    c1=$(cuenta); t1=$(date +%s)
+    dc=$((c1 - c0)); dt=$((t1 - t0))
+    python3 -I - "$dc" "$dt" "$modo0" "$(modo)" <<'PY'
+import sys
+dc, dt = int(sys.argv[1]), int(sys.argv[2])
+m0, m1 = sys.argv[3], sys.argv[4]
+h = dt / 3600
+print("  desde la marca:  %d min (%.1f h)" % (dt // 60, h))
+print("  modo entonces:   %s" % m0)
+print("  modo ahora:      %s" % m1)
+print("  cortes:          %d" % dc)
+if dc == 0:
+    print("  ritmo:           NINGUNO. Si llevas mas de 2 h asi, el cambio funciono.")
+else:
+    print("  ritmo:           uno cada %.1f min  (%.1f por hora)" % (dt / 60 / dc, dc / h if h else 0))
+print()
+print("  Referencias: 120 Hz con un solo USB-C -> uno cada 12,8 min (19 en 4 h 04)")
+print("               120 Hz el 3-dic           -> uno cada 33,4 min (8 en 4 h 27)")
+PY
+    ;;
+esac

@@ -1,0 +1,77 @@
+#!/bin/bash
+# Selector de fondo de pantalla (videos animados o imágenes), con miniaturas.
+#   fondo              → abre un menú con vista previa para elegir
+#   fondo --restaurar  → vuelve a poner el último elegido (arranque / tras un corte de pantalla)
+# Pon tus fondos en ~/.local/share/wallpapers (videos) o ~/Pictures/Wallpapers (imágenes o videos).
+# Carpetas donde busca fondos. «~/Imágenes/Fondos» es la que usas tú:
+# el navegador descarga a ~/Imágenes, y así solo hay que mover el
+# archivo a la subcarpeta Fondos para que aparezca en el menú.
+DIRS=("$HOME/.local/share/wallpapers" "$HOME/Imágenes/Fondos" "$HOME/Pictures/Wallpapers")
+ESTADO="$HOME/.local/state/fondo-actual"
+MINI="$HOME/.cache/fondo-miniaturas"
+POR_DEFECTO="$HOME/.local/share/wallpapers/monochrome-daydreams.mp4"
+
+poner() {
+    local f="$1"
+    [[ -f $f ]] || { notify-send "Fondo" "No existe: $f"; exit 1; }
+    # Hay que matar también el vigilante: con «-s», mpvpaper deja un proceso
+    # «mpvpaper-holder» que lo revive al destaparse el fondo. Si solo se mata
+    # mpvpaper, el vigilante resucita el viejo y se acumulan fondos: tres
+    # copias del mismo video decodificando a la vez (42 W y 79 °C sin hacer nada).
+    pkill -x mpvpaper; pkill -x mpvpaper-holder; sleep 0.5
+    # Las banderas de ahorro NO son iguales para imagen y vídeo:
+    #   -p (auto-pause) pausa mpv al quedar tapado: la ayuda dice "seamlessly".
+    #   -s (auto-stop)  MATA mpv y lo relanza: la ayuda dice "more abruptly",
+    #                   y eso se ve como un parpadeo (el fondo se quita y vuelve).
+    #   -a MAX          dispara lo anterior con cualquier ventana maximizada,
+    #                   o sea, constantemente mientras trabajas.
+    # Con un vídeo compensa: ahorra ~26 W de decodificación (ver medidas del
+    # 2026-11-24). Con una imagen fija no ahorra NADA, porque mantenerla en
+    # pantalla ya cuesta 0 W: lo único que aporta es el parpadeo. Por eso las
+    # imágenes se lanzan sin ninguna bandera de ahorro.
+    case "${f,,}" in
+        *.jpg|*.jpeg|*.png|*.webp)
+            opts='no-audio loop image-display-duration=inf'
+            banderas=() ;;
+        *.gif)
+            opts='no-audio loop'
+            banderas=(-p -a MAX) ;;
+        *)
+            opts='no-audio loop hwdec=auto'
+            banderas=(-ps -a MAX) ;;
+    esac
+    setsid -f mpvpaper "${banderas[@]}" -o "$opts" '*' "$f" >/dev/null 2>&1
+    mkdir -p "$(dirname "$ESTADO")"; echo "$f" > "$ESTADO"
+}
+
+# Miniatura PNG de un fondo (se crea una sola vez y se guarda en caché)
+miniatura() {
+    local f="$1" m="$MINI/$(echo "$f" | md5sum | cut -c1-16).png"
+    if [[ ! -s $m || $f -nt $m ]]; then
+        ffmpeg -loglevel error -y -ss 2 -i "$f" -frames:v 1 \
+               -vf "scale=320:180:force_original_aspect_ratio=increase,crop=320:180" "$m" 2>/dev/null ||
+        ffmpeg -loglevel error -y -i "$f" -frames:v 1 \
+               -vf "scale=320:180:force_original_aspect_ratio=increase,crop=320:180" "$m"
+    fi
+    echo "$m"
+}
+
+if [[ $1 == --restaurar ]]; then
+    f=$(cat "$ESTADO" 2>/dev/null); [[ -f $f ]] || f=$POR_DEFECTO
+    poner "$f"; exit
+fi
+
+mapfile -t lista < <(find "${DIRS[@]}" -maxdepth 1 -type f \
+    \( -iname '*.mp4' -o -iname '*.webm' -o -iname '*.mkv' -o -iname '*.gif' \
+       -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \) 2>/dev/null | sort)
+(( ${#lista[@]} )) || { notify-send "Fondo" "No hay fondos en ${DIRS[*]}"; exit 1; }
+mkdir -p "$MINI"
+actual=$(cat "$ESTADO" 2>/dev/null)
+
+# Formato de fuzzel: "texto\0icon\x1f/ruta/miniatura.png"
+eleccion=$(for f in "${lista[@]}"; do
+    nombre=$(basename "${f%.*}"); [[ $f == "$actual" ]] && nombre="● $nombre"
+    printf '%s\0icon\x1f%s\n' "$nombre" "$(miniatura "$f")"
+done | fuzzel --dmenu --index --prompt 'Fondo ❯ ' --width 45 --lines 4 \
+              --line-height 110 --font 'CaskaydiaCove Nerd Font:size=13' --background f4f6faf5)
+[[ -n $eleccion ]] && poner "${lista[$eleccion]}"

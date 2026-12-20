@@ -1,0 +1,10 @@
+! Ajustes de winduprobot para grabar-salvapantallas (se pasan con XENVIRONMENT).
+! El robot llama directamente a frase-gromacs, sin pasar por xscreensaver-text,
+! que borraba los renglones vacíos usados para que cada burbuja = una frase.
+*program:	/home/USUARIO/.local/bin/frase-gromacs --sin-fin
+*textLines:	10
+! Ritmo calmado: la burbuja dura 200 pasos de animación; a 40 ms por paso
+! son ~8 s (con el valor normal, 20 ms, eran 4 s y no daba tiempo a leer).
+*delay:		40000
+! Frecuencia de las burbujas (0 = nunca, 1 = sin parar). 0.5 ≈ una cada ~20 s.
+*talk:		0.5

@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# pantalla-modo — elige por que cable sale el video al ARZOPA, en caliente.
+#
+#   pantalla-modo              dice en que modo estas y que hay conectado
+#   pantalla-modo usbc         video por USB-C a 120 Hz  (uso diario)
+#   pantalla-modo hdmi         video por HDMI  a 144 Hz  (juegos)
+#
+# ===================================================================
+# PARA QUE SIRVE (2026-12-05)
+# ===================================================================
+# El ARZOPA es un solo panel con DOS entradas, y cada una publica un numero
+# de serie distinto en su EDID:
+#     USB-C (DP Alt Mode) -> desc «GWD ARZOPA 2022110200001» -> hasta 180 Hz
+#     HDMI                -> desc «GWD ARZOPA 0000002167386» -> hasta 144 Hz
+# Si enchufas los dos cables al PC, Hyprland ve DOS MONITORES para un solo
+# panel: le pone a cada uno su mpvpaper y sus barras de Caelestia, y los
+# espacios de trabajo se te van a una pantalla que nadie esta mirando.
+# Este script apaga el que no uses, asi que puedes dejar los dos cables
+# puestos sin pagar ese precio.
+#
+# POR QUE 120 POR USB-C Y 144 POR HDMI:
+#   1440p@180 pide 21,8 Gb/s de enlace crudo; @144 pide 17,4; @120 pide 14,5.
+#   USB-C con 4 carriles da 32,4 -> le caben los 180, pero el enlace se cae
+#   (se probo el 4-dic y no aguanto ni minutos, incluso con cargador aparte).
+#   HDMI 2.0 da 18,0 -> le caben justo los 144 y no mas, porque amdgpu no
+#   puede hacer HDMI 2.1 FRL en Linux (el HDMI Forum prohibio implementarlo
+#   en codigo abierto).
+#
+# TRAMPAS QUE COSTARON ENCONTRAR:
+#   · «hyprctl keyword monitor ...» responde «unknown request»: con la
+#     configuracion en Lua, Hyprland no acepta keyword por hyprctl.
+#   · Lo que SI funciona es «hyprctl eval 'hl.monitor({...})'». Verificado.
+#   · hl.monitor NO VALIDA los campos: un nombre mal escrito se acepta en
+#     silencio y no hace nada. Cuidado al editar.
+#   · No se puede apuntar por clase/nombre fiable: el ARZOPA se reconecta
+#     unas veces como DP-2 y otras como DP-3. Por eso se usa «desc:».
+set -uo pipefail
+
+USBC_SERIE="2022110200001"
+HDMI_SERIE="0000002167386"
+
+# Devuelve "nombre|descripcion" del monitor cuya desc contenga la serie dada,
+# o nada si Hyprland no lo ve.
+buscar() {
+    hyprctl -j monitors all 2>/dev/null | SERIE="$1" python3 -I -c '
+import json, os, sys
+s = os.environ["SERIE"]
+for m in json.load(sys.stdin):
+    if s in m.get("description", ""):
+        print("%s|%s" % (m["name"], m["description"])); break
+'
+}
+
+conectado() {   # ¿el conector de ese nombre esta fisicamente conectado?
+    local n="$1" f
+    for f in /sys/class/drm/card*-"$n"/status; do
+        [[ -e "$f" ]] || continue
+        [[ "$(cat "$f")" == connected ]] && return 0
+    done
+    return 1
+}
+
+aplicar() {     # aplicar "desc" "modo"  |  aplicar "desc" apagar
+    local d="$1" m="$2"
+    if [[ "$m" == apagar ]]; then
+        hyprctl eval "hl.monitor({ output = 'desc:$d', disabled = true })" >/dev/null 2>&1
+    else
+        hyprctl eval "hl.monitor({ output = 'desc:$d', mode = '$m', position = 'auto', scale = 1.6, disabled = false })" >/dev/null 2>&1
+    fi
+}
+
+estado() {
+    local u h
+    u=$(buscar "$USBC_SERIE"); h=$(buscar "$HDMI_SERIE")
+    echo "Entradas del ARZOPA:"
+    for par in "USB-C|$u" "HDMI |$h"; do
+        local etq="${par%%|*}" datos="${par#*|}"
+        if [[ -z "$datos" ]]; then
+            printf '  %s  no conectado\n' "$etq"
+        else
+            local n="${datos%%|*}"
+            local info
+            info=$(hyprctl -j monitors 2>/dev/null | NOM="$n" python3 -I -c '
+import json, os, sys
+n = os.environ["NOM"]
+for m in json.load(sys.stdin):
+    if m["name"] == n:
+        print("ACTIVO  %sx%s@%.0f" % (m["width"], m["height"], m["refreshRate"])); break
+else:
+    print("apagado")
+')
+            printf '  %s  %-8s %s\n' "$etq" "$n" "$info"
+        fi
+    done
+}
+
+cambiar() {     # cambiar <serie_que_quiero> <modo> <serie_que_apago> <etiqueta>
+    local quiero="$1" modo="$2" apago="$3" etq="$4"
+    local a b
+    a=$(buscar "$quiero")
+    if [[ -z "$a" ]]; then
+        echo "No veo la entrada $etq del ARZOPA. ¿Esta el cable puesto?" >&2
+        notify-send -u critical -a pantalla "Pantalla" "No veo la entrada $etq. ¿Cable puesto?"
+        exit 1
+    fi
+    local nombre="${a%%|*}" desc="${a#*|}"
+    # GUARDIA: nunca apagar la unica salida conectada. Sin esto, un fallo de
+    # dedo te deja a ciegas y hay que replugar a tientas.
+    if ! conectado "$nombre"; then
+        echo "La entrada $etq aparece en Hyprland pero el conector $nombre dice 'disconnected'. No toco nada." >&2
+        exit 1
+    fi
+    aplicar "$desc" "$modo"
+    b=$(buscar "$apago")
+    [[ -n "$b" ]] && aplicar "${b#*|}" apagar
+    sleep 1.5
+    notify-send -a pantalla -t 4000 "Pantalla: $etq" \
+        "Video por $etq a ${modo##*@} Hz. Si no ves imagen, cambia la entrada en el menu del monitor."
+    echo
+    estado
+    echo
+    echo "Si las barras o el fondo no vuelven: SUPER+SHIFT+R"
+}
+
+case "${1:-estado}" in
+    usbc|usb-c|c)  cambiar "$USBC_SERIE" "2560x1440@120" "$HDMI_SERIE" "USB-C" ;;
+    hdmi|h)        cambiar "$HDMI_SERIE" "2560x1440@144" "$USBC_SERIE" "HDMI"  ;;
+    estado|-h|--help) estado ;;
+    *) echo "Uso: pantalla-modo [estado|usbc|hdmi]" >&2; exit 2 ;;
+esac

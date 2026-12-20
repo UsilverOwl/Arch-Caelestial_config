@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# modo-juego [on|off]  — sin argumento, alterna.
+# ON : apaga lo que roba CPU/GPU en segundo plano mientras juegas.
+# OFF: deja el escritorio igual que con SUPER+SHIFT+R.
+ESTADO="$HOME/.local/state/modo-juego"
+mkdir -p "$(dirname "$ESTADO")"
+
+accion="$1"
+[[ -z $accion ]] && { [[ -f $ESTADO ]] && accion=off || accion=on; }
+
+encender() {
+    notify-send -i applications-games "🎮 Modo juego activado" \
+      "Shell y efectos visuales en pausa" 2>/dev/null
+    sleep 1   # deja que se vea el aviso antes de cerrar el shell
+
+    # 1) Efectos de Hyprland: desenfoque, sombras y animaciones (GPU)
+    # (tu configuración es en Lua, así que se cambia con «eval», no con «keyword»)
+    hyprctl eval 'hl.config({ decoration = { blur = { enabled = false }, shadow = { enabled = false } }, animations = { enabled = false } })' >/dev/null
+
+    # 2) Caelestia shell: barra y widgets (~45 % de CPU durante el juego)
+    pkill -x qs
+
+    # 3) Fondo: solo se cierra si es un VÍDEO, que decodifica sin parar y cuesta
+    #    ~26 W (medido 2026-11-24). Una imagen fija cuesta ~0,8 W sobre la línea
+    #    base y 0 % de CPU (medido 2026-11-29: 4,7 W sin fondo → 5,5 W con él,
+    #    misma temperatura), así que no compensa quitarla: se queda puesta.
+    #    Al vídeo hay que matarle además el vigilante «mpvpaper-holder»: con la
+    #    bandera -s resucita el fondo en cuanto se destapa, y si no se mata,
+    #    vuelve solo a mitad de la partida.
+    fondo_actual=$(cat "$HOME/.local/state/fondo-actual" 2>/dev/null)
+    case "${fondo_actual,,}" in
+        *.jpg|*.jpeg|*.png|*.webp) : ;;                       # imagen fija: se queda
+        *) pkill -x mpvpaper; pkill -x mpvpaper-holder ;;     # vídeo o GIF: se cierra
+    esac
+
+    # Nota: Resilio Sync y NetBird se dejan corriendo a propósito (El usuario los necesita).
+
+    touch "$ESTADO"
+}
+
+apagar() {
+    rm -f "$ESTADO"
+    # Devuelve blur/sombras/animaciones a lo que dice hyprland.lua
+    hyprctl reload >/dev/null
+    # Barra + fondo, igual que SUPER+SHIFT+R
+    # Si el fondo sigue puesto (imagen fija que no se cerró), no se relanza:
+    # relanzarlo solo produciría un parpadeo innecesario.
+    pgrep -x mpvpaper >/dev/null || "$HOME/.local/bin/fondo" --restaurar
+    "$HOME/.local/bin/reiniciar-shell"
+    sleep 2
+    notify-send -i desktop "🖥️ Modo juego desactivado" \
+      "Escritorio restaurado" 2>/dev/null
+}
+
+case "$accion" in
+    on)  encender ;;
+    off) apagar ;;
+    *)   echo "Uso: modo-juego [on|off]"; exit 1 ;;
+esac

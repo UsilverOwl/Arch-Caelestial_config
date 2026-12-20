@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# actualizar-sistema — actualiza Arch en el orden correcto y comprueba despues
+# lo que esta actualizacion suele romper en ESTA maquina.
+#
+# ===================================================================
+# POR QUE EXISTE (2026-12-03)
+# ===================================================================
+# Al intentar instalar el lanzador de Epic, pacman fallo con 404 en
+# webkit2gtk-4.1 y woff2. No era el espejo mintiendo: la base de datos local
+# tenia 10 dias (23-nov) y pedia versiones que el espejo ya habia BORRADO,
+# porque los espejos de Arch solo guardan la version actual.
+#
+#   tu base de datos:  webkit2gtk-4.1 2.54.3-1   woff2 1.0.2-7
+#   Arch hoy:          webkit2gtk-4.1 2.54.4-1   woff2 1.0.3-1
+#
+# Y habia una fragilidad de fondo: /etc/pacman.d/mirrorlist tenia DOS entradas,
+# las dos del mismo servidor (http y https de mirrors.atlas.net.co). Un solo
+# espejo incompleto = ninguna actualizacion posible.
+#
+# REGLA DE ORO DE ARCH: nunca «pacman -Sy paquete». Eso actualiza la base de
+# datos pero no el sistema, y deja un paquete nuevo contra librerias viejas
+# (actualizacion parcial). Siempre «-Syu».
+set -euo pipefail
+
+ESPEJO_OFICIAL='Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch'
+LISTA=/etc/pacman.d/mirrorlist
+
+echo "=== 1. Espejos"
+if grep -qF 'geo.mirror.pkgbuild.com' "$LISTA"; then
+    echo "  el espejo oficial ya esta en la lista"
+else
+    echo "  Tienes $(grep -cE '^Server' "$LISTA") espejo(s). Voy a anadir el oficial de Arch"
+    echo "  (geo.mirror.pkgbuild.com) EN PRIMER LUGAR, como red de seguridad."
+    echo "  Copia previa: ${LISTA}.bak-$(date +%Y%m%d)"
+    read -rp "  Continuar? [s/N] " r; [[ "$r" == [sS] ]] || exit 0
+    sudo cp "$LISTA" "${LISTA}.bak-$(date +%Y%m%d)"
+    # Se escribe el nuevo fichero DENTRO de /etc (directorio de root), no en
+    # /tmp: en /tmp, un nombre predecible creado con sudo es una carrera
+    # evitable. Y se instala con install, que es atomico.
+    {
+        printf '# Anadido por actualizar-sistema (%s): red de seguridad oficial.\n%s\n\n' \
+            "$(date +%F)" "$ESPEJO_OFICIAL"
+        cat "$LISTA"
+    } | sudo tee "${LISTA}.nuevo" >/dev/null
+    sudo install -m644 "${LISTA}.nuevo" "$LISTA"
+    sudo rm -f "${LISTA}.nuevo"
+    echo "  hecho:"; grep -E '^Server' "$LISTA" | head -3 | sed 's/^/    /'
+fi
+
+echo
+echo "=== 2. Avisos antes de empezar (son de tu propio historial)"
+cat <<'AVISO'
+  - NO bloquees la pantalla mientras corre la actualizacion. El 23-nov,
+    mpvpaper murio con SIGBUS en dlopen desde libEGL justo despues de un
+    -Syu: pacman reemplaza los .so y un proceso que los tiene mapeados
+    recibe SIGBUS. Si vas a dejarlo solo, deja la sesion desbloqueada.
+  - Si se actualiza el kernel, los modulos del que esta corriendo
+    desaparecen: reinicia antes de suspender.
+AVISO
+read -rp "  Entendido, seguimos? [s/N] " r; [[ "$r" == [sS] ]] || exit 0
+
+KERNEL_ANTES=$(pacman -Q linux 2>/dev/null || true)
+QT_ANTES=$(pacman -Q qt6-base 2>/dev/null || true)
+
+echo
+echo "=== 3. Actualizacion completa (-Syu, nunca -Sy a secas)"
+sudo pacman -Syu
+
+echo
+echo "=== 4. Lo que esta actualizacion rompe en esta maquina"
+QT_DESPUES=$(pacman -Q qt6-base 2>/dev/null || true)
+if [[ "$QT_ANTES" != "$QT_DESPUES" ]]; then
+    echo "  Qt6 cambio:  $QT_ANTES  ->  $QT_DESPUES"
+    echo "  Tu barra NO es un paquete de los repos: 'quickshell-git' y"
+    echo "  'caelestia-shell' son del AUR y estan COMPILADOS contra la Qt6"
+    echo "  anterior. Quickshell usa API privada de Qt, asi que un salto de"
+    echo "  version suele exigir recompilar."
+    read -rp "  Recompilar quickshell-git y caelestia-shell ahora? [s/N] " r
+    [[ "$r" == [sS] ]] && paru -S --rebuild quickshell-git caelestia-shell
+else
+    echo "  Qt6 no cambio: no hace falta recompilar la barra"
+fi
+
+echo
+echo "=== 5. Comprobaciones"
+echo "  --- shell y fondo"
+"$HOME/.local/bin/reiniciar-shell" || true
+sleep 4
+"$HOME/.local/bin/estado-candado" >/dev/null 2>&1; rc=$?
+echo "      estado-candado -> $rc  (1 = contesta y esta libre; 2 o 3 = mal)"
+"$HOME/.local/bin/fondo-falta" && echo "      fondo: FALTA en alguna pantalla" || echo "      fondo: puesto"
+echo "  --- audio (se actualizo pipewire y alsa-card-profiles)"
+"$HOME/.local/bin/audio" estado 2>/dev/null | sed 's/^/      /' || echo "      (revisa 'audio estado' a mano)"
+echo "      si los audifonos no suenan, el parche vive en"
+echo "      ~/.local/share/wireplumber/scripts/parche-rutas-alc245.lua"
+
+KERNEL_DESPUES=$(pacman -Q linux 2>/dev/null || true)
+if [[ "$KERNEL_ANTES" != "$KERNEL_DESPUES" ]]; then
+    echo
+    echo "  *** El kernel cambio: $KERNEL_ANTES -> $KERNEL_DESPUES"
+    echo "      REINICIA antes de suspender o de jugar."
+fi
+echo
+echo "Listo."

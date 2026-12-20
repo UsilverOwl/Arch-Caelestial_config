@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Graba la pantalla. La misma orden inicia y detiene.
+#   grabar          → región (eliges con el ratón), sin sonido
+#   grabar -s       → región con sonido
+#   grabar -p       → pantalla completa con sonido
+# Atajos: SUPER+SHIFT+Print · SUPER+ALT+Print · SUPER+CTRL+Print
+
+# ── CALIDAD: cambia aquí ───────────────────────────────────────────
+FPS=180         # 180 = igual que el monitor (elegido por el usuario) · 60 = más liviano · 30 = mínimo
+CALIDAD=very_high   # medium · high · very_high · ultra (ultra pesa mucho más)
+CODEC=h264      # h264 = se abre en todas partes (WhatsApp, PowerPoint) · hevc · av1 = ~25 % más liviano pero menos compatible
+# ───────────────────────────────────────────────────────────────────
+
+DIR="$HOME/Vídeos/Recordings"
+TMP="$HOME/.local/state/grabando.mp4"
+mkdir -p "$DIR" "$(dirname "$TMP")"
+
+# ¿Ya está grabando? → detener
+if pidof gpu-screen-recorder >/dev/null; then
+    kill -INT $(pidof gpu-screen-recorder)   # pkill -x no sirve: el nombre se recorta a 15 letras
+    while pidof gpu-screen-recorder >/dev/null; do sleep 0.1; done
+    final="$DIR/grabacion_$(date +%Y%m%d_%H-%M-%S).mp4"
+    mv "$TMP" "$final"
+    printf 'file://%s\n' "$final" | wl-copy --type text/uri-list
+    peso=$(du -h "$final" | cut -f1)
+    accion=$(notify-send -i media-record -A ver=Ver -A carpeta="Abrir carpeta" \
+             "⏹ Grabación guardada ($peso)" "$(basename "$final") · ruta copiada al portapapeles")
+    case "$accion" in
+        ver)     xdg-open "$final" ;;
+        carpeta) dolphin --select "$final" ;;
+    esac
+    exit 0
+fi
+
+# Iniciar
+args=(-f "$FPS" -q "$CALIDAD" -k "$CODEC" -cursor yes)
+case "${1:-}" in
+    -p) mon=$(hyprctl monitors -j | python3 -c "import json,sys;print(next(m['name'] for m in json.load(sys.stdin) if m['focused']))")
+        args+=(-w "$mon" -a default_output) ;;
+    *)  region=$(slurp -f "%wx%h+%x+%y") || exit 0     # Esc = cancelar
+        args+=(-w region -region "$region")
+        [[ "${1:-}" == -s ]] && args+=(-a default_output) ;;
+esac
+
+setsid -f gpu-screen-recorder "${args[@]}" -o "$TMP" >/tmp/grabar.log 2>&1
+sleep 0.8
+if pidof gpu-screen-recorder >/dev/null; then
+    notify-send -i media-record -t 2000 "⏺ Grabando" "Pulsa el mismo atajo para detener"
+else
+    notify-send -u critical "No se pudo grabar" "$(tail -2 /tmp/grabar.log)"
+fi

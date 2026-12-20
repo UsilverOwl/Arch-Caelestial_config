@@ -1,0 +1,9 @@
+[Unit]
+Description=Rescata la sesion si el ARZOPA se desconecta del todo
+Documentation=file:///home/USUARIO/caelestia-hyprland-guia.md
+
+[Service]
+Type=oneshot
+ExecStart=/home/USUARIO/.local/bin/pantalla-vigia
+# El script ya espera 5 s para pedir segunda opinion y 4 s tras el sondeo.
+TimeoutStartSec=60

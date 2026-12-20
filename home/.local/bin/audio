@@ -1,0 +1,738 @@
+#!/usr/bin/env python3
+"""audio - elige por donde sale el sonido, a mano.
+
+Uso:
+    audio               MENU grafico (fuzzel) para elegir a mano la salida
+    audio auriculares   jack de 3,5 mm
+    audio altavoces     altavoces del mini-PC
+    audio hdmi          monitor o videobeam por HDMI/DisplayPort
+    audio bluetooth     auriculares o altavoz Bluetooth (los conecta si hace falta)
+    audio ciclo         rota entre las salidas sin preguntar
+    audio estado        solo informa
+
+POR QUE UN MENU Y NO UN CICLO (2026-12-03): con el ciclo bastaba una pulsacion
+de mas para quedarse en HDMI, y el sonido se iba al monitor sin avisar. Eso es
+lo que pasaba cuando "no sonaban los auriculares": el analogico estaba bien
+puesto, pero el sink por omision era el HDMI.
+
+=======================================================================
+LA IDEA CENTRAL (si algo se rompe, empieza leyendo esto)
+=======================================================================
+
+El codec Realtek ALC245 reporta el puerto 'analog-output-headphones' como
+'not available' (grupo "Legacy 4": el BIOS no entrega los pin defaults
+correctos). Y WirePlumber, ante un puerto marcado asi, DESENLAZA los flujos:
+quedan con sink = 4294967295 (0xFFFFFFFF = -1, huerfanos) y ya no se recuperan
+con 'move-sink-input'. De ahi el sintoma clasico: "suena un momento y nada".
+
+Medido el 2026-12-01 con audio sonando: RUNNING con 8 enlaces -> al seleccionar
+el puerto de auriculares, IDLE con 0 enlaces. Pasa siempre, da igual RUNNING.
+
+=> SOLUCION (2026-12-03, la buena): api.acp.auto-port = false.
+
+Hasta hoy se ocultaba un puerto (api.acp.hidden-ports) y eso obligaba a
+reescribir la regla y REINICIAR WirePlumber en cada cambio audifonos<->altavoces.
+Reiniciar WirePlumber destruye TODOS los nodos de audio del sistema, y un
+navegador al que le desaparece el dispositivo de salida mata el reproductor:
+"se ha producido un error, vuelve a cargar la pagina" en YouTube. Causa medida
+el 2026-12-03 (tres reinicios en el journal a las 12:05-12:06).
+
+La raiz del desenlace no era que el puerto estuviera 'not available', sino que
+ACP CAMBIABA de puerto solo (auto-port) al ver uno disponible, y el flujo se
+iba detras. Con 'auto-port = false' ACP ya no decide: el puerto se queda donde
+se le ponga. Verificado con los DOS puertos visibles y la tarjeta HDMI
+encendida: flujo de Vivaldi en el sink analogico con el puerto de audifonos
+activo, estable >20 s, y 0x21=[0x00 0x00] intacto despues de suspender.
+
+La regla es ahora ESTATICA: se escribe una vez y no se vuelve a tocar, asi que
+cambiar de salida ya no reinicia nada.
+
+Intento descartado: dejar el puerto en 'speaker' y mover el audio con amixer.
+No sirve. ACP mutea las DOS salidas cuando el sink se suspende (~14 s sin
+audio) y al volver reaplica la ruta del puerto ACTIVO, pisando a amixer.
+Medido: HP=[on] -> 16 s en reposo -> HP=[off] SPK=[off]. Eso era exactamente
+el "suena un momento y despues nada".
+
+Eso tambien lo arregla auto-port = false: comprobado el 2026-12-03, tras 20 s
+suspendido el amplificador del jack (nodo 0x21) seguia en [0x00 0x00] y el del
+altavoz (0x14) en [0x80 0x80], sin tocar nada. ACP ya no reaplica una ruta que
+no le hemos pedido.
+
+EL PARCHE QUE LO HACE TODO POSIBLE (2026-12-03, leelo si algo se rompe)
+-----------------------------------------------------------------------
+~/.local/share/wireplumber/scripts/parche-rutas-alc245.lua
++ ~/.config/wireplumber/wireplumber.conf.d/51-parche-rutas-alc245.conf
+
+WirePlumber descarta POR COMPLETO un nodo cuya ruta actual dice
+available = "no". Con los audifonos puestos eso significa que ningun programa
+que empiece a sonar encuentra destino: Vivaldi/Chrome lo muestra como
+"Se produjo un error en el procesador de audio. Reinicia tu computadora."
+(medido el 2026-12-03 con 'pw-play' sin --target: "no target node available").
+
+El parche sustituye lutils.haveAvailableRoutes solo para esta tarjeta.
+Con el: la tarjeta HDMI puede quedarse encendida, el sink analogico retiene
+la salida por omision y los flujos nuevos se enlazan. Sin el, hay que apagar
+el HDMI y aun asi los flujos nuevos fallan.
+
+OJO: el script vive en ~/.local/share/wireplumber/scripts/ (NO en
+~/.config/wireplumber/scripts/, ahi WirePlumber no lo encuentra y se queda en
+bucle de reinicio: "Could not locate script"). Para desactivarlo, borra el
+.conf y reinicia WirePlumber.
+
+LO QUE SIGUE COSTANDO: RETENER EL SINK POR OMISION
+-----------------------------------------------------------------------
+Con el puerto de audifonos activo, WirePlumber NO acepta el sink analogico
+como salida por omision mientras exista otra con un puerto disponible. No es
+cuestion de prioridad (medido: analogico 1009 frente a HDMI 616, y gana el
+HDMI). Esta en el codigo, /usr/share/wireplumber/scripts/:
+
+    default-nodes/rescan.lua -> collectAvailableNodes()
+        descarta el nodo si lutils.haveAvailableRoutes() dice no
+    lib/linking-utils.lua -> haveAvailableRoutes()
+        si la ruta ACTUAL del dispositivo tiene available == "no", return false
+
+El nodo descartado ni llega a la lista donde find-selected-default-node.lua
+suma +30000 por "esta es la que eligio el usuario". Por eso hay que sacar al
+HDMI de la competencia con 'set-card-profile off'.
+
+Y ese apagado tambien rompe el navegador si tenia el sonido ahi, porque le
+desaparece el sink. De ahi el ORDEN de ir_analogico():
+    puerto -> sink por omision -> MOVER LOS FLUJOS -> y solo entonces,
+    si el default no se queda, apagar el HDMI.
+Mover un flujo es transparente para el programa; quitarle el dispositivo no.
+
+Para depurar a mano:
+
+    pw-link -l | grep -c analog-stereo     # 0 enlaces = roto
+    amixer -c 1 sget Headphone             # debe decir [on]
+    amixer -c 1 sget Speaker               # debe decir [off]
+    awk '/^Node 0x21/{f=1} f&&/Amp-Out/{print;exit}' /proc/asound/card1/codec#0
+       # [0x00 0x00] = jack activo | [0x80 0x80] = jack muteado
+
+OJO: 'pactl set-sink-port' reaplica la ruta del mezclador de ACP y pisa lo que
+haga amixer. El orden es SIEMPRE: primero el puerto, despues amixer.
+
+Nada se identifica por indice: los indices de sink y el numero de tarjeta
+cambian entre arranques. La tarjeta se busca por el codec en /proc/asound y el
+sink analogico por tener un puerto de tipo Headphones.
+"""
+import json
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+DESTINOS = ["auriculares", "altavoces", "hdmi", "bluetooth"]
+ETIQUETAS = {
+    "auriculares": "Audio: audifonos (jack 3,5 mm)",
+    "altavoces": "Audio: altavoces del mini-PC",
+    "hdmi": "Audio: HDMI/DisplayPort (monitor o videobeam)",
+    "bluetooth": "Audio: Bluetooth",
+}
+
+
+ICONOS = {
+    "auriculares": "audio-headphones",
+    "altavoces": "audio-speakers",
+    "hdmi": "video-display",
+    "bluetooth": "blueman-headset",
+}
+
+CONF = Path.home() / ".config/wireplumber/wireplumber.conf.d/50-alc245.conf"
+REGLA = """# Generado por ~/.local/bin/audio (2026-12-03). Para revertir: borrar este
+# archivo y 'systemctl --user restart wireplumber'.
+#
+# ACP (el codigo de PulseAudio que PipeWire reutiliza para las tarjetas ALSA)
+# cambia de puerto por su cuenta cuando ve uno "disponible". En el ALC245 el
+# jack siempre figura como 'not available' -el BIOS no manda el aviso de
+# presencia-, asi que ACP se llevaba el sonido a los altavoces y WirePlumber
+# arrastraba los flujos detras. Con auto-port = false, el puerto se queda
+# donde se le ponga y manda 'pactl set-sink-port'.
+#
+# ESTA REGLA ES ESTATICA: no la reescribe nadie al cambiar de salida. Antes se
+# ocultaba un puerto y habia que reiniciar WirePlumber en cada cambio, lo que
+# tumbaba el audio de los navegadores (YouTube pedia recargar la pagina).
+monitor.alsa.rules = [
+  { matches = [ { device.name = "alsa_card.pci-0000_c4_00.6" } ]
+    actions = { update-props = { api.acp.auto-port = false } } }
+]
+"""
+
+
+def asegurar_regla():
+    """Escribe la regla estatica. True solo si hubo que reiniciar WirePlumber."""
+    try:
+        if CONF.read_text() == REGLA:
+            return False
+    except OSError:
+        pass
+    CONF.parent.mkdir(parents=True, exist_ok=True)
+    CONF.write_text(REGLA)
+    subprocess.run(["systemctl", "--user", "restart", "wireplumber"],
+                   capture_output=True)
+    time.sleep(3)
+    return True
+
+
+def pactl(*args, json_out=False):
+    cmd = ["pactl"] + (["-f", "json"] if json_out else []) + list(args)
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if json_out:
+        try:
+            return json.loads(r.stdout or "[]")
+        except json.JSONDecodeError:
+            return []
+    return r.returncode, (r.stderr or r.stdout).strip()
+
+
+def amixer(card, *args):
+    r = subprocess.run(["amixer", "-c", str(card)] + list(args),
+                       capture_output=True, text=True)
+    return r.returncode, r.stdout
+
+
+def aviso(titulo, cuerpo=""):
+    print(f"{titulo} {cuerpo}".rstrip())
+    subprocess.run(["notify-send", "-a", "audio", "-t", "3000", titulo, cuerpo],
+                   capture_output=True)
+
+
+def tarjeta_analogica():
+    for p in sorted(Path("/proc/asound").glob("card*/codec#0")):
+        try:
+            if re.search(r"Codec:.*(ALC|Realtek)", p.read_text(errors="ignore")):
+                return int(re.search(r"card(\d+)", str(p)).group(1))
+        except OSError:
+            continue
+    return None
+
+
+def conmutador(card, nombre):
+    rc, out = amixer(card, "sget", nombre)
+    if rc != 0:
+        return None
+    if "[on]" in out:
+        return True
+    if "[off]" in out:
+        return False
+    return None
+
+
+def puerto_de_tipo(sink, tipo):
+    for p in sink.get("ports", []):
+        if (p.get("type") or "").lower() == tipo:
+            return p["name"]
+    return None
+
+
+def sink_analogico(sinks):
+    """El sink analogico: tiene puerto de auriculares O de altavoz.
+
+    Hay que aceptar los dos porque la regla de WirePlumber oculta uno de ellos
+    segun el modo; buscar solo 'headphones' fallaba en modo altavoces con
+    "No hay salida analogica".
+    """
+    for s in sinks:
+        if puerto_de_tipo(s, "headphones") or puerto_de_tipo(s, "speaker"):
+            return s
+    return None
+
+
+def tarjeta_hdmi(cards):
+    for c in cards:
+        mejor = None
+        for nombre, p in (c.get("profiles") or {}).items():
+            if nombre.startswith("output:hdmi") and p.get("available"):
+                prio = p.get("priority") or 0
+                if mejor is None or prio > mejor[1]:
+                    mejor = (nombre, prio)
+        if mejor:
+            return c["name"], mejor[0]
+    return None, None
+
+
+def sink_de_tarjeta(sinks, card_name):
+    cola = card_name.split("alsa_card.")[-1]
+    for s in sinks:
+        if cola in s["name"] and puerto_de_tipo(s, "hdmi"):
+            return s
+    return None
+
+
+# =====================================================================
+# BLUETOOTH (2026-12-04)
+# =====================================================================
+# Dos diferencias con el resto de salidas, y las dos importan:
+#
+# 1. EL SINK SOLO EXISTE SI EL APARATO ESTA CONECTADO. Un aparato emparejado
+#    pero apagado no tiene nodo en PipeWire: no se puede "elegir" y basta. Por
+#    eso el menu ofrece tambien los emparejados-sin-conectar, y en ese caso
+#    primero manda 'bluetoothctl connect' y espera a que aparezca el sink.
+#
+# 2. EL PERFIL DECIDE LA CALIDAD. Un auricular Bluetooth ofrece dos modos
+#    incompatibles entre si:
+#      - A2DP      (a2dp-sink*): estereo de verdad, SIN microfono.
+#      - HSP/HFP   (headset-head-unit*): microfono, pero el audio cae a mono
+#        y a 8-16 kHz. Suena a telefono.
+#    Si algo abre el microfono (una videollamada), WirePlumber cambia solo a
+#    HSP/HFP y la musica se vuelve fea. Al elegir Bluetooth aqui se fuerza el
+#    mejor perfil A2DP disponible, porque lo que se esta pidiendo es escuchar.
+#    Para hablar, deja que la videollamada lo cambie o elige el perfil a mano
+#    con 'pactl set-card-profile'.
+
+BT_PREFIJO = "bluez_output."
+
+
+def sinks_bluetooth(sinks):
+    return [s for s in sinks if s["name"].startswith(BT_PREFIJO)]
+
+
+def descripcion_sink(sink):
+    return ((sink.get("properties") or {}).get("device.description")
+            or sink.get("description") or sink["name"])
+
+
+def bluetoothctl(*args, segundos=6):
+    """bluetoothctl con tope de tiempo: si bluetoothd se atasca, no colgamos."""
+    try:
+        r = subprocess.run(["bluetoothctl"] + list(args),
+                           capture_output=True, text=True, timeout=segundos)
+        return r.returncode, r.stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return 1, ""
+
+
+def emparejados_sin_conectar():
+    """[(mac, nombre)] de los aparatos de audio emparejados que NO estan
+    conectados: los que el menu puede ofrecer encender."""
+    rc, out = bluetoothctl("devices", "Paired")
+    if rc != 0:
+        return []
+    fuera = []
+    for linea in out.splitlines():
+        campos = linea.split(None, 2)
+        if len(campos) < 2 or campos[0] != "Device":
+            continue
+        mac = campos[1]
+        nombre = campos[2].strip() if len(campos) > 2 else mac
+        _, info = bluetoothctl("info", mac)
+        if re.search(r"Connected:\s*yes", info):
+            continue
+        # Solo aparatos de sonido: el icono que anuncia BlueZ lo dice.
+        if not re.search(r"Icon:\s*audio", info):
+            continue
+        fuera.append((mac, nombre))
+    return fuera
+
+
+def mejor_perfil_a2dp(card):
+    """El perfil A2DP de mayor prioridad que este disponible, o None."""
+    mejor = None
+    for nombre, pf in (card.get("profiles") or {}).items():
+        if not nombre.startswith("a2dp-sink") or not pf.get("available"):
+            continue
+        prio = pf.get("priority") or 0
+        if mejor is None or prio > mejor[1]:
+            mejor = (nombre, prio)
+    return mejor[0] if mejor else None
+
+
+def tarjeta_de_sink_bt(cards, sink):
+    nombre = (sink.get("properties") or {}).get("device.name") or ""
+    for c in cards:
+        if c["name"] == nombre or (
+                "bluez" in c["name"]
+                and c["name"].split("bluez_card.")[-1]
+                in sink["name"]):
+            return c
+    return None
+
+
+def mover_flujos(sink_name):
+    movidos = 0
+    for i in pactl("list", "sink-inputs", json_out=True):
+        rc, _ = pactl("move-sink-input", str(i["index"]), sink_name)
+        movidos += rc == 0
+    return movidos
+
+
+def volumen_pct(sink):
+    """Volumen medio del sink, en porcentaje."""
+    vals = []
+    for canal in (sink.get("volume") or {}).values():
+        try:
+            vals.append(int(str(canal.get("value_percent", "0%")).rstrip("%")))
+        except (ValueError, AttributeError):
+            pass
+    return sum(vals) // len(vals) if vals else None
+
+
+def asegurar_volumen(sink_name, minimo=10, subir_a=50):
+    """Rescata un sink con el volumen a cero en el estado de WirePlumber.
+
+    WirePlumber guarda el volumen POR PUERTO en ~/.local/state/wireplumber/
+    default-routes. El puerto de altavoces tenia ahi 0.000546, que pactl muestra
+    como un 8 %: casi inaudible. Por debajo del 10 % se da por roto y se sube, asi
+    que al seleccionarlo quedaba mudo aunque toda la ruta fuese correcta. No se
+    toca el volumen si ya es audible: solo se rescata el caso roto.
+    """
+    for s in pactl("list", "sinks", json_out=True):
+        if s["name"] != sink_name:
+            continue
+        v = volumen_pct(s)
+        if v is not None and v < minimo:
+            pactl("set-sink-volume", sink_name, f"{subir_a}%")
+            return v, subir_a
+    return None, None
+
+
+def nombre_pantalla(perfil):
+    """El nombre real del monitor/proyector, leido del ELD de ALSA.
+
+    El ELD es el bloque de datos que la pantalla envia por el cable; ALSA lo
+    expone en /proc/asound/cardN/eld#0.M. El perfil 'output:hdmi-stereo-extraM'
+    corresponde al puerto hdmi-output-M y por tanto al eld#0.M (sin 'extra',
+    M = 0). Asi el menu dice "ARZOPA" o "EPSON" en vez de "HDMI 3".
+    """
+    g = re.search(r"extra(\d+)$", perfil)
+    m = g.group(1) if g else "0"
+    for f in Path("/proc/asound").glob(f"card*/eld#*.{m}"):
+        try:
+            txt = f.read_text(errors="ignore")
+        except OSError:
+            continue
+        if re.search(r"eld_valid\s+1", txt):
+            n = re.search(r"monitor_name\s+(.+)", txt)
+            if n and n.group(1).strip():
+                return n.group(1).strip()
+    return None
+
+
+def perfiles_hdmi(cards):
+    """Todos los perfiles HDMI/DP disponibles: [(tarjeta, perfil, etiqueta)].
+
+    Se enumeran TODOS y no solo el mejor, para que con el videobeam conectado
+    aparezcan el monitor y el proyector como dos opciones distintas.
+    """
+    out = []
+    for c in cards:
+        for nombre, pf in (c.get("profiles") or {}).items():
+            if nombre.startswith("output:hdmi") and pf.get("available"):
+                out.append((c["name"], nombre,
+                            pf.get("description") or nombre,
+                            pf.get("priority") or 0))
+    out.sort(key=lambda t: -t[3])
+    return [(a, b, c_) for a, b, c_, _ in out]
+
+
+def opciones(sinks, cards, act):
+    """Las salidas que existen AHORA: [(clave, etiqueta, icono, marca)]."""
+    ops = []
+    if sink_analogico(sinks) is not None:
+        ops.append(("auriculares", "Auriculares  ·  jack de 3,5 mm",
+                    ICONOS["auriculares"]))
+        ops.append(("altavoces", "Altavoces del mini-PC",
+                    ICONOS["altavoces"]))
+    for tarjeta, perfil, etiqueta in perfiles_hdmi(cards):
+        ops.append((f"hdmi:{perfil}",
+                    f"Pantalla  ·  {nombre_pantalla(perfil) or etiqueta}",
+                    ICONOS["hdmi"]))
+    for s in sinks_bluetooth(sinks):
+        ops.append((f"bluetooth:{s['name']}",
+                    f"Bluetooth  ·  {descripcion_sink(s)}",
+                    ICONOS["bluetooth"]))
+    for mac, nombre in emparejados_sin_conectar():
+        ops.append((f"conectar:{mac}",
+                    f"Bluetooth  ·  {nombre}  (conectar)",
+                    ICONOS["bluetooth"]))
+    return [(k, ("● " if k.split(":")[0] == (act or "") else "   ") + t, i)
+            for k, t, i in ops]
+
+
+def menu(sinks, cards, act):
+    """Menu de fuzzel con iconos. Devuelve la clave elegida, o None."""
+    ops = opciones(sinks, cards, act)
+    if not ops:
+        aviso("audio", "No hay ninguna salida de sonido disponible.")
+        return None
+    # Protocolo dmenu de fuzzel: etiqueta \0 icon \x1f nombre-del-icono
+    entrada = "".join(f"{t}\0icon\x1f{i}\n" for _, t, i in ops)
+    r = subprocess.run(
+        ["fuzzel", "--dmenu", "--prompt=Salida de audio: ",
+         "--lines", str(len(ops)), "--width", "42",
+         "--icon-theme", "Papirus-Light"],
+        input=entrada, capture_output=True, text=True)
+    elegido = r.stdout.strip()
+    if not elegido:
+        return None
+    for clave, etiqueta, _ in ops:
+        if etiqueta.strip() == elegido.strip():
+            return clave
+    return None
+
+
+def destino_actual(sinks, por_omision, card):
+    ana = sink_analogico(sinks)
+    if ana and ana["name"] == por_omision:
+        ap = ana.get("active_port") or ""
+        if ap.endswith("headphones"):
+            return "auriculares"
+        if ap.endswith("speaker"):
+            return "altavoces"
+    if (por_omision or "").startswith(BT_PREFIJO):
+        return "bluetooth"
+    for s in sinks:
+        if s["name"] == por_omision and puerto_de_tipo(s, "hdmi"):
+            return "hdmi"
+    return None
+
+
+def ir_analogico(destino, sinks, cards, card):
+    if sink_analogico(sinks) is None:
+        aviso("audio", "No hay salida analogica.")
+        return 1
+
+    hcard, _ = tarjeta_hdmi(cards)
+
+    # PASO 1: la regla estatica (auto-port = false). Normalmente ya esta y esto
+    # no hace nada; solo la primerisima vez reinicia WirePlumber.
+    quiero = "headphones" if destino == "auriculares" else "speaker"
+    if asegurar_regla():
+        sinks = pactl("list", "sinks", json_out=True)
+    ana = sink_analogico(sinks)
+    if ana is None:
+        aviso("audio", "Tras reiniciar WirePlumber no hay salida analogica.")
+        return 1
+    puerto = puerto_de_tipo(ana, quiero)
+    if puerto is None:
+        aviso("audio", f"No aparece un puerto de tipo {quiero}.")
+        return 1
+
+    pactl("set-default-sink", ana["name"])
+    # Se emite DOS veces a proposito: 'set-sink-port' es lo unico que reaplica
+    # la ruta del mezclador ALSA. Si el puerto ya figuraba activo tras un
+    # reinicio de WirePlumber, el amplificador del pin 0x21 sigue en
+    # [0x80 0x80] -muteado- hasta que se reemite.
+    pactl("set-sink-port", ana["name"], puerto)
+    time.sleep(0.3)
+    pactl("set-sink-port", ana["name"], puerto)
+    pactl("set-sink-mute", ana["name"], "0")
+
+    # Red de seguridad por si ACP dejo el control a 0 tras el reinicio.
+    if card is not None:
+        amixer(card, "sset", "Master", "unmute")
+        amixer(card, "sset",
+               "Headphone" if destino == "auriculares" else "Speaker",
+               "100%", "unmute")
+
+    # PRIMERO los flujos, DESPUES la tarjeta HDMI. Mover un flujo es
+    # transparente para el programa que suena; quitarle el dispositivo de
+    # debajo no lo es: el navegador da el video por perdido y pide recargar.
+    antes, ahora = asegurar_volumen(ana["name"])
+    movidos = mover_flujos(ana["name"])
+
+    # VERIFICACION CON REINTENTO, apagando el HDMI solo si de verdad hace falta
+    # (con el puerto de altavoces casi nunca: ese si figura disponible).
+    # Ver en la cabecera por que la prioridad no sirve de nada aqui.
+    for intento in range(8):
+        _, actual = pactl("get-default-sink")
+        if actual == ana["name"]:
+            break
+        if hcard:
+            mover_flujos(ana["name"])   # que no quede nada en el sink que va a morir
+            pactl("set-card-profile", hcard, "off")
+        pactl("set-default-sink", ana["name"])
+        time.sleep(0.5)
+    else:
+        aviso("audio: aviso",
+              "no pude retener el sink por omision; revisa 'audio estado'")
+
+    movidos = max(movidos, mover_flujos(ana["name"]))
+    if antes is not None:
+        aviso("audio: volumen rescatado",
+              f"el puerto estaba al {antes} %; subido al {ahora} %")
+    if card is not None:
+        esperado = destino == "auriculares"
+        if conmutador(card, "Headphone") is not esperado:
+            aviso("audio: aviso", "el mezclador no quedo como se pedia")
+    aviso(ETIQUETAS[destino], f"{movidos} flujo(s) movido(s)" if movidos else "")
+    return 0
+
+
+def ir_hdmi(cards, card, perfil_pedido=None):
+    if perfil_pedido:
+        hcard = next((c for c, pf, _ in perfiles_hdmi(cards)
+                      if pf == perfil_pedido), None)
+        perfil = perfil_pedido if hcard else None
+    else:
+        hcard, perfil = tarjeta_hdmi(cards)
+    if not hcard:
+        aviso("audio", "No hay salida HDMI/DP disponible.")
+        return 1
+    pactl("set-card-profile", hcard, perfil)
+    sink = None
+    for _ in range(10):
+        time.sleep(0.3)
+        sink = sink_de_tarjeta(pactl("list", "sinks", json_out=True), hcard)
+        if sink:
+            break
+    if sink is None:
+        aviso("audio", f"Se activo {perfil} pero no aparecio el sink.")
+        return 1
+    pactl("set-default-sink", sink["name"])
+    pactl("set-sink-mute", sink["name"], "0")
+    asegurar_volumen(sink["name"])
+    # Callar el analogico para no oir las dos salidas a la vez.
+    if card is not None:
+        amixer(card, "sset", "Headphone", "0%", "mute")
+        amixer(card, "sset", "Speaker", "0%", "mute")
+    movidos = mover_flujos(sink["name"])
+    aviso(ETIQUETAS["hdmi"], f"{movidos} flujo(s) movido(s)" if movidos else "")
+    return 0
+
+
+def ir_bluetooth(sinks, cards, card, sink_pedido=None):
+    bt = sinks_bluetooth(sinks)
+    if not bt:
+        # Ninguno conectado: si hay uno emparejado, se enciende.
+        fuera = emparejados_sin_conectar()
+        if fuera:
+            return conectar_bt(fuera[0][0], card)
+        aviso("audio", "No hay ningun aparato Bluetooth conectado.")
+        return 1
+    sink = next((s for s in bt if s["name"] == sink_pedido), None) or bt[0]
+
+    # PERFIL: forzar A2DP. Si una videollamada dejo el auricular en HSP/HFP,
+    # el sonido esta en mono a 8-16 kHz y parece que "suena mal el Bluetooth".
+    tarjeta = tarjeta_de_sink_bt(cards, sink)
+    if tarjeta is not None and not (tarjeta.get("active_profile") or "").startswith("a2dp"):
+        perfil = mejor_perfil_a2dp(tarjeta)
+        if perfil:
+            pactl("set-card-profile", tarjeta["name"], perfil)
+            for _ in range(10):
+                time.sleep(0.3)
+                nuevo = next((s for s in pactl("list", "sinks", json_out=True)
+                              if s["name"].startswith(BT_PREFIJO)), None)
+                if nuevo:
+                    sink = nuevo
+                    break
+
+    pactl("set-default-sink", sink["name"])
+    pactl("set-sink-mute", sink["name"], "0")
+    asegurar_volumen(sink["name"])
+    # Callar el analogico para no oir las dos salidas a la vez, igual que en HDMI.
+    if card is not None:
+        amixer(card, "sset", "Headphone", "0%", "mute")
+        amixer(card, "sset", "Speaker", "0%", "mute")
+    # Mover, nunca quitar: mover un flujo es transparente para el programa.
+    movidos = mover_flujos(sink["name"])
+    aviso(f"Audio: {descripcion_sink(sink)} (Bluetooth)",
+          f"{movidos} flujo(s) movido(s)" if movidos else "")
+    return 0
+
+
+def conectar_bt(mac, card):
+    """Enciende un aparato emparejado y espera a que PipeWire le cree el sink.
+
+    El sink NO aparece en el instante en que BlueZ dice 'Connection successful':
+    WirePlumber tiene que ver el perfil y crear el nodo. Por eso se sondea.
+    """
+    aviso("Audio: Bluetooth", f"conectando {mac}...")
+    rc, out = bluetoothctl("connect", mac, segundos=20)
+    if rc != 0 and "successful" not in out.lower():
+        aviso("audio", f"No pude conectar {mac}. ¿Esta encendido y a la vista?")
+        return 1
+    for _ in range(20):
+        time.sleep(0.5)
+        sinks = pactl("list", "sinks", json_out=True)
+        if sinks_bluetooth(sinks):
+            cards = pactl("list", "cards", json_out=True)
+            return ir_bluetooth(sinks, cards, card)
+    aviso("audio", "Se conecto, pero PipeWire no creo la salida. Mira 'audio estado'.")
+    return 1
+
+
+def main():
+    accion = (sys.argv[1] if len(sys.argv) > 1 else "menu").lower()
+    if accion in ("audifonos", "auriculares", "jack"):
+        accion = "auriculares"
+    elif accion in ("altavoces", "parlantes", "speaker"):
+        accion = "altavoces"
+    elif accion in ("bt", "bluetooth", "blue"):
+        accion = "bluetooth"
+
+    sinks = pactl("list", "sinks", json_out=True)
+    cards = pactl("list", "cards", json_out=True)
+    card = tarjeta_analogica()
+    if not sinks and not cards:
+        aviso("audio", "PipeWire no responde.")
+        return 1
+    _, por_omision = pactl("get-default-sink")
+    act = destino_actual(sinks, por_omision, card)
+
+    if accion == "estado":
+        ana = sink_analogico(sinks)
+        print(f"tarjeta ALSA analogica : {card}")
+        if ana:
+            print(f"puerto PipeWire        : {ana.get('active_port')}"
+                  "   (los dos puertos estan visibles; manda set-sink-port)")
+        if card is not None:
+            print("amixer Headphone       : "
+                  f"{'[on]' if conmutador(card, 'Headphone') else '[off]'}")
+            print("amixer Speaker         : "
+                  f"{'[on]' if conmutador(card, 'Speaker') else '[off]'}")
+        enl = subprocess.run("pw-link -l 2>/dev/null | grep -c analog-stereo",
+                             shell=True, capture_output=True, text=True)
+        # 0 enlaces sin nada reproduciendo es NORMAL; solo delata averia si
+        # hay audio sonando y sigue en 0.
+        print(f"enlaces del sink       : {enl.stdout.strip()}"
+              "  (0 CON audio sonando = roto; 0 en silencio es normal)")
+        bt = sinks_bluetooth(sinks)
+        if bt:
+            for s in bt:
+                t = tarjeta_de_sink_bt(cards, s)
+                perfil = (t or {}).get("active_profile") or "?"
+                calidad = "A2DP (estereo)" if perfil.startswith("a2dp") else \
+                          "HSP/HFP (mono, voz)" if perfil.startswith("headset") else perfil
+                print(f"Bluetooth conectado    : {descripcion_sink(s)}  ->  {calidad}")
+        else:
+            fuera = emparejados_sin_conectar()
+            print("Bluetooth conectado    : ninguno"
+                  + (f"  (emparejados: {', '.join(n for _, n in fuera)})" if fuera else ""))
+        print(f"default actual         : {por_omision}")
+        print(f"salida en uso          : {act}")
+        return 0
+
+    if accion == "menu":
+        elegido = menu(sinks, cards, act)
+        if elegido is None:
+            return 0                      # cerro el menu sin elegir
+        accion = elegido
+
+    if accion == "ciclo":
+        hay_hdmi = tarjeta_hdmi(cards)[0] is not None
+        hay_bt = bool(sinks_bluetooth(sinks))
+        disp = [d for d in DESTINOS
+                if (d != "hdmi" or hay_hdmi) and (d != "bluetooth" or hay_bt)]
+        i = disp.index(act) if act in disp else -1
+        accion = disp[(i + 1) % len(disp)]
+
+    if accion.startswith("hdmi:"):
+        return ir_hdmi(cards, card, accion.split(":", 1)[1])
+    if accion == "hdmi":
+        return ir_hdmi(cards, card)
+    if accion.startswith("bluetooth:"):
+        return ir_bluetooth(sinks, cards, card, accion.split(":", 1)[1])
+    if accion == "bluetooth":
+        return ir_bluetooth(sinks, cards, card)
+    if accion.startswith("conectar:"):
+        return conectar_bt(accion.split(":", 1)[1], card)
+    if accion in ("auriculares", "altavoces"):
+        return ir_analogico(accion, sinks, cards, card)
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

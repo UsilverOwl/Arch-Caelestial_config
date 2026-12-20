@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""refresco-auto - sube/baja la frecuencia del ARZOPA segun haya pantalla completa.
+
+    180 Hz en el escritorio   <->   120 Hz con una ventana en pantalla completa
+
+Lo llama `hl.on("window.fullscreen", ...)` desde ~/.config/hypr/hyprland.lua.
+
+    refresco-auto           decide solo (lo que hace el evento)
+    refresco-auto estado    informa y no cambia nada
+    refresco-auto 120|180   fuerza una frecuencia
+
+POR QUE EXISTE: el ARZOPA lleva video, datos USB y corriente por un solo
+USB-C. A 2560x1440@180 el enlace DisplayPort va al limite (~17,4 Gb/s frente
+a ~12,96 Gb/s utiles con 2 carriles) y se cae al entrar en pantalla completa.
+A 120 Hz son ~11,6 Gb/s y entra con margen.
+
+EL COMPROMISO, QUE CONVIENE TENER PRESENTE: cambiar de modo ES una
+renegociacion del enlace, y aqui se hace justo al entrar en pantalla completa,
+que es el momento delicado. La proteccion llega un instante TARDE. Ademas cada
+cambio apaga la pantalla ~1 s. Si el parpadeo sigue, lo correcto es dejarlo
+fijo en 120: en hyprland.lua, cambiar ALTA por BAJA en la regla del ARZOPA y
+comentar la linea del hl.on.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+DESC = "arzopa"          # fragmento de la descripcion, en minusculas
+ALTA = "2560x1440@180"   # escritorio
+BAJA = "2560x1440@120"   # pantalla completa
+ESCALA = 1.6
+ANTIRREBOTE = 1.5        # s minimos entre dos cambios reales
+ASENTAR = 0.5            # s de espera a que la ventana termine de colocarse
+
+SELLO = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "refresco-auto.sello")
+
+
+def hypr(*args):
+    return subprocess.run(["hyprctl", *args], capture_output=True, text=True).stdout
+
+
+def arzopa():
+    """El monitor ARZOPA, localizado por DESCRIPCION (el nombre cambia)."""
+    for m in json.loads(hypr("monitors", "-j") or "[]"):
+        if DESC in (m.get("description") or "").lower():
+            return m
+    return None
+
+
+def hay_pantalla_completa(mon_id):
+    """True si alguna ventana de ESE monitor esta en pantalla completa real.
+
+    El campo `fullscreen` vale 0 = no, 1 = maximizada, 2 = pantalla completa.
+    Solo cuenta el 2: maximizar no cambia nada del enlace de video.
+    """
+    for c in json.loads(hypr("clients", "-j") or "[]"):
+        if c.get("monitor") == mon_id and (c.get("fullscreen") or 0) >= 2:
+            return True
+    return False
+
+
+def aplicar(mon, modo):
+    lua = (f"function() hl.monitor({{ output = '{mon['name']}', mode = '{modo}', "
+           f"position = 'auto', scale = {ESCALA} }}) end")
+    return hypr("dispatch", lua).strip()
+
+
+def main():
+    arg = (sys.argv[1] if len(sys.argv) > 1 else "").lower()
+    mon = arzopa()
+    if mon is None:
+        print("refresco-auto: el ARZOPA no esta conectado; no hago nada.")
+        return 0
+
+    actual = round(mon.get("refreshRate", 0))
+    lleno = hay_pantalla_completa(mon["id"])
+
+    if arg == "estado":
+        print(f"monitor          : {mon['name']}  {mon['width']}x{mon['height']}")
+        print(f"frecuencia actual: {actual} Hz")
+        print(f"pantalla completa: {'si' if lleno else 'no'}")
+        print(f"deberia estar en : {(BAJA if lleno else ALTA).split('@')[1]} Hz")
+        return 0
+
+    if arg in ("120", "180"):
+        modo = BAJA if arg == "120" else ALTA
+    else:
+        time.sleep(ASENTAR)                     # deja que la ventana se asiente
+        lleno = hay_pantalla_completa(mon["id"])  # y vuelve a mirar
+        modo = BAJA if lleno else ALTA
+
+    objetivo = int(modo.split("@")[1])
+    if actual == objetivo:
+        return 0                                # ya esta: ni un modeset de mas
+
+    try:                                        # antirrebote
+        if time.time() - os.path.getmtime(SELLO) < ANTIRREBOTE:
+            return 0
+    except OSError:
+        pass
+    open(SELLO, "w").close()
+
+    salida = aplicar(mon, modo)
+    if salida != "ok":
+        print(f"refresco-auto: hyprctl respondio '{salida}'")
+        return 1
+    print(f"refresco-auto: {actual} Hz -> {objetivo} Hz "
+          f"({'pantalla completa' if objetivo == 120 else 'escritorio'})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

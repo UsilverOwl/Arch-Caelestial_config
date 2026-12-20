@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Vuelve la luz nocturna al horario de ~/.config/hypr/hyprsunset.conf
+# (hyprsunset no tiene comando "auto": reiniciarlo recalcula el perfil de la hora actual).
+pkill -x hyprsunset
+sleep 0.4
+setsid hyprsunset >/dev/null 2>&1 &

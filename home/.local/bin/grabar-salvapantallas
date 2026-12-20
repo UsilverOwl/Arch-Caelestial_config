@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# grabar-salvapantallas NOMBRE [SEGUNDOS]
+#
+# Graba un salvapantallas de xscreensaver como video en bucle, para usarlo
+# de fondo en la pantalla de bloqueo (orden «bloquear»).
+#
+#   grabar-salvapantallas winduprobot        # 2 minutos (por defecto)
+#   grabar-salvapantallas pacman 90
+#
+# Resultado: ~/.local/share/wallpapers/NOMBRE-bloqueo.mp4
+#
+# Cómo funciona: los salvapantallas son programas X11 antiguos y el candado
+# solo acepta programas Wayland, así que se graban una vez:
+#   1. Xwayland a pantalla completa, a la resolución del monitor
+#   2. el salvapantallas dibujando en esa pantalla (-root)
+#   3. ffmpeg captura sin el cursor
+#   4. se funden los 2 últimos segundos con los 2 primeros: bucle sin costura
+# OJO: mientras graba, la animación ocupa toda tu pantalla. No toques nada.
+set -uo pipefail
+
+NOMBRE="${1:-}"; SEG="${2:-120}"
+HACK="/usr/lib/xscreensaver/$NOMBRE"
+[[ -n "$NOMBRE" ]] || { sed -n '2,12p' "$0"; exit 1; }
+[[ -x "$HACK" ]]   || { echo "No existe «$NOMBRE». Busca el nombre con: salvapantallas buscar ..."; exit 1; }
+(( SEG >= 10 ))    || { echo "Mínimo 10 segundos."; exit 1; }
+
+DEST="$HOME/.local/share/wallpapers/$NOMBRE-bloqueo.mp4"
+TMP="$(mktemp -d)"; trap 'kill $XW $HK 2>/dev/null; rm -rf "$TMP"' EXIT
+XW=""; HK=""
+
+# Resolución real del monitor (con varios, el primero).
+RES="$(hyprctl monitors -j | python3 -I -c 'import json,sys; m=json.load(sys.stdin)[0]; print(m["width"], m["height"], sep="x")')"
+echo "▶ Grabando «$NOMBRE» a $RES durante $SEG s. No toques nada..."
+
+# Una pantalla X11 virtual en el número :9, libre normalmente.
+rm -f /tmp/.X11-unix/X9 /tmp/.X9-lock 2>/dev/null
+Xwayland :9 -fullscreen -geometry "$RES" >"$TMP/xw.log" 2>&1 </dev/null & XW=$!
+for _ in $(seq 1 30); do [[ -S /tmp/.X11-unix/X9 ]] && break; sleep 0.3; done
+# Ajustes propios del salvapantallas, si existen (p. ej. de dónde sacan el texto).
+AD="$HOME/.config/xscreensaver/$NOMBRE.ad"
+[[ -f "$AD" ]] && export XENVIRONMENT="$AD" && echo "  usando ajustes de $AD"
+DISPLAY=:9 "$HACK" -root ${OPCIONES_HACK:-} >"$TMP/hack.log" 2>&1 </dev/null & HK=$!
+sleep 3   # que arranque la animación antes de grabar
+
+ffmpeg -loglevel error -y -f x11grab -draw_mouse 0 -framerate 30 -video_size "$RES" \
+  -i :9 -t "$SEG" -c:v libx264 -preset veryfast -crf 22 -pix_fmt yuv420p "$TMP/bruto.mp4" \
+  || { echo "✗ Falló la grabación."; exit 1; }
+kill $HK $XW 2>/dev/null; wait 2>/dev/null; XW=""; HK=""
+echo "✓ Grabado. Montando el bucle sin costura (tarda ~1 min, ya puedes usar el equipo)..."
+
+FIN_=$((SEG)); OFF=$((SEG - 4))
+ffmpeg -loglevel error -y -i "$TMP/bruto.mp4" -filter_complex \
+  "[0:v]split[a][b];[a]trim=start=2:end=$FIN_,setpts=PTS-STARTPTS[m];[b]trim=start=0:end=2,setpts=PTS-STARTPTS[h];[m][h]xfade=transition=fade:duration=2:offset=$OFF,format=yuv420p[v]" \
+  -map "[v]" -c:v libx264 -preset slow -crf 23 -movflags +faststart "$DEST" \
+  || { echo "✗ Falló el montaje del bucle."; exit 1; }
+
+echo "✓ Listo: $DEST ($(du -h "$DEST" | cut -f1))"
+echo "  Para usarlo, cambia la línea VIDEO= en ~/.local/bin/bloquear"

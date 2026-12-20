@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# reparar-escritorio — repone barras y fondo tras un corte del monitor.
+#
+# ¿POR QUÉ HACE FALTA?
+# El monitor ARZOPA va por un solo USB-C y de vez en cuando corta el enlace.
+# En el log de Hyprland se ve «drm: Connector DP-2 disconnected»: Hyprland
+# destruye esa salida y, con ella, las superficies de capa donde Caelestia
+# dibuja las barras y mpvpaper pinta el fondo. Cuando el monitor vuelve,
+# Hyprland recrea la salida, pero los programas ya se quedaron sin lienzo.
+# Antes había que pulsar SUPER+SHIFT+R a mano; ahora hyprland.lua llama a este
+# script solo, en el evento «monitor.added».
+#
+# Es seguro llamarlo de más: el flock evita que se solapen dos reparaciones.
+
+# En modo juego no hay shell ni fondo a propósito: no los resucites.
+[[ -f "$HOME/.local/state/modo-juego" ]] && exit 0
+
+# --- Con la pantalla bloqueada, NO se toca el shell -------------------------
+# El candado de Caelestia es una superficie del proceso «qs». El «pkill -x qs»
+# de más abajo lo mataba, y Hyprland pintaba la pantalla roja de «lockscreen
+# app died». Medido el 2026-12-03: el sello de este script y el arranque de
+# «qs» llevan la misma marca de tiempo, 12:24:32, y 19 s después aparece el
+# PAM del candado que el usuario tuvo que lanzar a mano con SUPER+L.
+#
+# Bloqueado no hay nada que reparar (las barras no se ven), así que se aplaza:
+# «candado» hace la reparación al desbloquear. Y si «qs» ya no está, es que el
+# candado murió: también lo arregla «candado», que lo vigila.
+# OJO con el testigo (corregido el 2026-12-03 por la tarde). Antes se miraba
+# el flock de «candado»: «si alguien lo tiene cogido, hay candado echado». Eso
+# comprueba que el SCRIPT vive, no que la pantalla esté bloqueada. El día que
+# «candado» se quedó colgado preguntando a un «qs» sordo, su flock quedó cogido
+# para siempre y esta guarda aplazó la reparación eternamente: escritorio sin
+# barras, SUPER+SHIFT+R también bloqueado, y la única salida fue reiniciar.
+#
+# Ahora se pregunta por el ESTADO, con timeout, y solo se aplaza si la pantalla
+# está bloqueada DE VERDAD y el shell contesta. Ver «estado-candado».
+"$HOME/.local/bin/estado-candado" 3
+case $? in
+    0)  # bloqueado de verdad: no se toca «qs» (sería la pantalla roja).
+        touch "${XDG_RUNTIME_DIR:-/tmp}/reparar-escritorio.pendiente"
+        exit 0 ;;
+    2|3)
+        # No hay candado que respetar, pero el shell está muerto o sordo. Si
+        # quedó un «candado» vivo, está colgado: se retira para que no vuelva
+        # a secuestrar la reparación.
+        "$HOME/.local/bin/estado-candado" --limpiar ;;
+esac
+
+# Una reconexión puede disparar varios eventos seguidos; solo atiende el primero.
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/reparar-escritorio.lock"
+flock -n 9 || exit 0
+
+# --- Antirrebote -----------------------------------------------------------
+# El ARZOPA no corta una vez: parpadea. El 2026-11-24 hubo 19 eventos DP-2 en
+# 95 min, y como cada uno reiniciaba Caelestia salieron 7 reinicios en 6
+# minutos. Reparar en bucle no arregla nada: solo gasta CPU y deja basura.
+# Así que se repara como mucho una vez cada 45 s...
+SELLO="${XDG_RUNTIME_DIR:-/tmp}/reparar-escritorio.sello"
+if [[ -f "$SELLO" ]] && (( $(date +%s) - $(stat -c %Y "$SELLO") < 45 )); then
+    exit 0
+fi
+
+# ...y solo cuando el enlace ya aguanta 5 s seguidos. Esto sustituye al viejo
+# «sleep 3»: además de dar tiempo a que el monitor fije su modo, evita pintar
+# sobre una salida que va a desaparecer otra vez en un segundo.
+estable=0
+for _ in $(seq 1 20); do
+    if hyprctl monitors -j 2>/dev/null | grep -q '"disabled": false'; then
+        (( ++estable >= 5 )) && break
+    else
+        estable=0
+    fi
+    sleep 1
+done
+(( estable >= 5 )) || exit 0
+touch "$SELLO"
+
+# --- Fondo ---------------------------------------------------------------
+# NO basta con preguntar si el proceso vive (2026-12-03). mpvpaper puede seguir
+# en marcha y haber perdido su superficie: el proceso existe, pero en esa
+# pantalla ya no dibuja nadie y asoma el fondo propio de Hyprland. Lo que hay
+# que mirar es la CAPA, no el proceso.
+#
+# Excepción: con «-s», mpvpaper se cierra a propósito cuando queda tapado y
+# deja un vigilante «mpvpaper-holder» que lo revive. Si está el vigilante, la
+# ausencia de capa es intencionada y no hay nada que reparar.
+# El ayudante «fondo-falta» responde si alguna pantalla activa se quedó sin
+# capa de fondo (mirando capas, no procesos) y respeta la ausencia
+# intencionada de «mpvpaper-holder». Lo comparte «reiniciar-shell».
+"$HOME/.local/bin/fondo-falta" && "$HOME/.local/bin/fondo" --restaurar
+
+# --- Barras y paneles ----------------------------------------------------
+# Aquí no vale preguntar si «qs» vive: tras el corte suele seguir en marcha
+# pero sin sus paneles, porque perdió las superficies. Se reinicia siempre.
+pkill -x qs
+sleep 0.5
+QS_ICON_THEME=Papirus-Light setsid -f caelestia shell -d >/dev/null 2>&1
+
+# --- Limpieza de huérfanos -----------------------------------------------
+# Cada arranque de Caelestia deja dos «nmcli monitor» (los lanzan
+# services/Nmcli.qml y services/VPN.qml de ~/.config/quickshell/caelestia).
+# Al morir «qs» nadie los cierra, systemd los adopta y se acumulan: con los
+# reinicios en bucle llegaron a 15. No gastan CPU, pero es una fuga.
+# Mata solo los más viejos que el «qs» recién arrancado; los suyos se quedan.
+sleep 2
+qs_pid=$(pgrep -x qs | head -1)
+if [[ -n "$qs_pid" ]]; then
+    qs_edad=$(ps -o etimes= -p "$qs_pid" | tr -d ' ')
+    for p in $(pgrep -x nmcli); do
+        edad=$(ps -o etimes= -p "$p" 2>/dev/null | tr -d ' ')
+        [[ -n "$edad" ]] && (( edad > qs_edad + 5 )) && kill "$p" 2>/dev/null
+    done
+fi
+
+exit 0

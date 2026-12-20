@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Abre el PyMOL de Arch con el plugin DockingPie.
+#
+# Por qué no se usa el PyMOL de micromamba: su Qt trae sus propias bibliotecas
+# de OpenGL con RPATH=$ORIGIN, así que no puede usar el controlador Mesa del
+# sistema y falla con "Could not initialize GLX". El PyMOL de Arch sí usa tu
+# Radeon 890M con aceleración.
+#
+# PYTHONPATH añade Open Babel y sPyRMSD, instalados aparte para el Python del
+# sistema en ~/.local/share/dockingpie-py (DockingPie los necesita para las
+# conversiones de formato y el cálculo de RMSD).
+export QT_API=pyqt5   # el plugin necesita Qt5; PyMOL de Arch usaría PyQt6 si no
+SP=$(echo "$HOME"/.local/share/dockingpie-py/lib/python3.*/site-packages)
+export PYTHONPATH="$SP${PYTHONPATH:+:$PYTHONPATH}"
+exec /usr/bin/pymol "$@"

@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+# candado — única puerta de entrada a la pantalla de bloqueo de Caelestia.
+#
+# ===================================================================
+# POR QUÉ EXISTE (2026-12-03). Lee esto antes de tocar nada.
+# ===================================================================
+# El candado de Caelestia NO es un programa aparte: es una superficie del
+# propio shell (el proceso «qs»). Y «reparar-escritorio», que se dispara en
+# cada evento «monitor.added», hacía esto:
+#
+#     pkill -x qs      # ...para que Caelestia recupere sus barras
+#
+# Con el candado antiguo (swaylock-plugin, proceso independiente) eso era
+# inofensivo. Con el de Caelestia, matar «qs» MATA EL CANDADO, y Hyprland
+# pinta entonces la pantalla roja de «lockscreen app died» (lockdead).
+#
+# Medido el 2026-12-03, al segundo:
+#     12:24:32.367  se toca reparar-escritorio.sello   (parpadeó el ARZOPA)
+#     12:24:32      «qs» arranca de nuevo              (lo acababa de matar)
+#     12:24:51      qs[...] PAM _pam_init_handlers     (El usuario pulsa SUPER+L)
+#
+# O sea: no se «cae» el candado de Caelestia. Lo matábamos nosotros.
+#
+# QUÉ HACE ESTE SCRIPT
+#   1. Deja una marca mientras la pantalla está bloqueada, para que
+#      «reparar-escritorio» sepa que NO debe tocar «qs».
+#   2. Vigila: si «qs» desaparece estando bloqueado (pantalla roja), lo
+#      relanza y vuelve a bloquear solo. Es lo mismo que pulsar SUPER+L,
+#      pero sin que tengas que enterarte.
+#   3. Al desbloquear, si quedó una reparación pendiente, la hace.
+#
+# Lo llaman: SUPER+L, la inactividad de Caelestia (shell.json, 15 min) y
+# hypridle antes de suspender. Una sola instancia, gracias al flock.
+
+set -u
+MARCA="${XDG_RUNTIME_DIR:-/tmp}/candado.activo"
+PENDIENTE="${XDG_RUNTIME_DIR:-/tmp}/reparar-escritorio.pendiente"
+MAX_RELANZAMIENTOS=5
+
+# --- quien retiene el flock -------------------------------------------------
+# Devuelve el PID del «candado» que tiene abierto candado.lock, o nada.
+# Se busca por /proc y NO con «pkill -f»: ese patron coincide con ESTE mismo
+# script y con sus subshells, y eso ya mato una vez la shell que lo probaba.
+retenedor() {
+    local pid fd
+    for pid in /proc/[0-9]*; do
+        pid=${pid#/proc/}
+        # Hay que saltarse DOS pids, no uno: dentro de una sustitucion de
+        # ordenes «$(retenedor)» el subshell hereda el fd del flock y tiene el
+        # mismo cmdline, asi que se encontraria a si mismo. «$$» es el script,
+        # «$BASHPID» es el subshell. Medido el 2026-12-04: sin esto, el aviso
+        # nombraba su propio PID.
+        [[ "$pid" == "$$" || "$pid" == "$BASHPID" ]] && continue
+        grep -qa 'bin/candado' "/proc/$pid/cmdline" 2>/dev/null || continue
+        for fd in /proc/"$pid"/fd/*; do
+            [[ -L "$fd" ]] || continue
+            [[ "$(readlink -f "$fd" 2>/dev/null)" == *candado.lock ]] && {
+                echo "$pid"; return 0; }
+        done
+    done
+    return 1
+}
+
+# ===================================================================
+# POR QUE EXISTE --forzar (2026-12-04). Leer antes de quitarlo.
+# ===================================================================
+# A las 17:35:50 un corte del ARZOPA disparo «reparar-escritorio», que
+# reinicio «qs». El shell restaurado quedo creyendo que la pantalla seguia
+# bloqueada (isLocked: true) mientras systemd decia LockedHint=no. El
+# «candado» de ese momento nunca salio de su bucle de vigilancia —espera a
+# que estado-candado diga «libre»— y retuvo el flock 2 h 11 min.
+# Consecuencia: cada SUPER+L arrancaba un candado nuevo, chocaba con el flock
+# y SALIA EN SILENCIO, con «|| exit 0». El usuario estuvo 2 h sin poder bloquear la
+# pantalla y sin un solo aviso. Eso es un agujero de seguridad, no una
+# molestia: el ordenador se queda abierto creyendo uno que lo cerro.
+#
+# Dos arreglos, abajo: --forzar limpia el estado pegado, y el choque con el
+# flock ya NUNCA es silencioso.
+if [[ "${1:-}" == "--forzar" ]]; then
+    viejo=$(retenedor || true)
+    if [[ -n "${viejo:-}" ]]; then
+        echo "Mato el candado pegado (PID $viejo, desde $(ps -o lstart= -p "$viejo" 2>/dev/null | tr -s ' '))."
+        kill "$viejo" 2>/dev/null
+        for _ in 1 2 3 4 5 6; do [[ -d "/proc/$viejo" ]] || break; sleep 0.5; done
+        [[ -d "/proc/$viejo" ]] && kill -9 "$viejo" 2>/dev/null
+    else
+        echo "No habia ningun candado reteniendo el flock."
+    fi
+    rm -f "$MARCA"
+    timeout 3 caelestia shell lock unlock >/dev/null 2>&1
+    echo "Estado limpio. Echo el candado de nuevo."
+    exec "$0"
+fi
+
+# hypridle ejecuta su before_sleep_cmd y ESPERA a que termine; este script
+# no termina hasta que desbloqueas. Con --fondo se relanza suelto y vuelve.
+if [[ "${1:-}" == "--fondo" ]]; then
+    setsid -f "$0" >/dev/null 2>&1
+    exit 0
+fi
+
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/candado.lock"
+if ! flock -n 9; then
+    # NUNCA EN SILENCIO. Ver el comentario de --forzar, arriba.
+    otro=$(retenedor || true)
+    aviso="Ya hay un candado en marcha${otro:+ (PID $otro)}."
+    notify-send -u critical -a candado "Candado" \
+        "$aviso Si la pantalla NO esta bloqueada es un estado pegado: en una terminal, ejecuta  candado --forzar"
+    echo "$aviso" >&2
+    echo "Si la pantalla NO esta bloqueada, es un estado pegado. Arreglalo con:" >&2
+    echo "    candado --forzar" >&2
+    exit 0
+fi
+
+# El estado del candado lo decide un solo sitio, con timeout. Sin timeout,
+# un «qs» colgado deja esta llamada esperando para siempre y el flock de abajo
+# cogido para siempre: fue exactamente lo que dejó al usuario sin escritorio el
+# 3-dic-2026. Ver la cabecera de «estado-candado».
+ESTADO="${ESTADO_CANDADO:-$HOME/.local/bin/estado-candado}"
+estado() { "$ESTADO" 3; }          # 0 bloqueado · 1 libre · 2 sin qs · 3 colgado
+hay_shell() { pgrep -x qs >/dev/null; }
+
+# Gancho de prueba. Con CANDADO_PRUEBA=1 no se bloquea la pantalla ni se
+# arranca nada: solo se anota lo que se habría hecho. Existe porque la lógica
+# de este bucle ya rompió el escritorio una vez (3-dic-2026) y probarla «en
+# vivo» cuesta una pantalla bloqueada y una contraseña por intento. Con
+# ESTADO_CANDADO se le puede dar un «estado-candado» de mentira que devuelva
+# la secuencia que se quiera comprobar.
+prueba() { [[ "${CANDADO_PRUEBA:-0}" == 1 ]]; }
+
+arrancar_shell() {
+    if prueba; then echo "[prueba] arrancar_shell"; return 0; fi
+    QS_ICON_THEME=Papirus-Light setsid -f caelestia shell -d >/dev/null 2>&1
+    for _ in $(seq 1 20); do hay_shell && return 0; sleep 0.5; done
+    return 1
+}
+
+echar_candado() {
+    if prueba; then echo "[prueba] echar_candado"; return 0; fi
+    # ===============================================================
+    # TECLADO CONOCIDO ANTES DE BLOQUEAR (2026-12-05). No quitar.
+    # ===============================================================
+    # Hay dos distribuciones («latam,us») y el candado de Caelestia NO
+    # muestra cual esta activa: no hay nada de xkb en modules/lock/*.qml.
+    # Si te dejaste el teclado en «us», escribes la contrasena a ciegas con
+    # los simbolos cambiados, fallas tres veces y pam_faillock te cierra la
+    # cuenta 10 minutos. Asi que se vuelve SIEMPRE a la 0 (latam) antes de
+    # bloquear, que es como escribe el usuario normalmente.
+    # Ojo: «switchxkblayout» es una orden propia de hyprctl, NO un dispatch,
+    # asi que no sufre la trampa del Lua (comparar con 'hl.dsp.dpms').
+    # «all» vale como dispositivo, verificado.
+    hyprctl switchxkblayout all 0 >/dev/null 2>&1
+    caelestia shell lock lock >/dev/null 2>&1
+}
+
+prueba || hay_shell || arrancar_shell || { notify-send -u critical "Candado" \
+    "No arrancó el shell; usa SUPER+SHIFT+L (swaylock)"; exit 1; }
+
+trap 'rm -f "$MARCA"' EXIT     # que no se quede huerfana si me matan
+touch "$MARCA"
+echar_candado
+
+# Al echar el candado, el salvapantallas ya no se ve (la superficie del candado
+# lo tapa) pero SEGUIRIA decodificando video: ~26 W y 10 grados medidos en
+# noviembre. Y el «returnAction» que lo pararia no salta hasta que vuelvas. Asi
+# que se quita aqui. Es inofensivo si no estaba puesto.
+"$HOME/.local/bin/salvapantallas-video" parar 2>/dev/null
+
+# Espera a que el candado se note (si no, el bucle saldría al instante).
+for _ in $(seq 1 10); do estado; (( $? == 0 )) && break; sleep 0.3; done
+
+relanzamientos=0
+mudo=0                          # segundos seguidos sin respuesta del shell
+
+rescatar_shell() {
+    # Se usa tanto si «qs» murió (pantalla roja) como si está vivo pero sordo.
+    if (( ++relanzamientos > MAX_RELANZAMIENTOS )); then
+        prueba && echo "[prueba] me rindo" || notify-send -u critical "Candado" \
+          "El shell falló $MAX_RELANZAMIENTOS veces seguidas. SUPER+SHIFT+L usa swaylock."
+        return 1
+    fi
+    prueba || "$ESTADO" --matar-shell   # si estaba colgado, no se va con TERM
+    sleep 1
+    arrancar_shell && sleep 1 && echar_candado
+    return 0
+}
+
+while :; do
+    sleep 1
+    estado
+    case $? in
+        0)  mudo=0 ;;           # bloqueado y contestando: todo en orden
+        1)  break ;;            # desbloqueado de forma normal: a trabajar
+        2)  # «qs» ya no existe: Hyprland pinta la pantalla roja de lockdead.
+            # La sesión SIGUE bloqueada (no es un agujero de seguridad), pero
+            # no hay dónde escribir la contraseña. Con
+            # allow_session_lock_restore = true se puede volver a echar el
+            # candado sin reiniciar la sesión. Esto es urgente: hay que llegar
+            # antes de que se cumpla lockdead_screen_delay (5 s).
+            mudo=0
+            rescatar_shell || break
+            ;;
+        3)  # «qs» vive pero no contesta. Puede ser un pico de carga, así que
+            # se le dan unos segundos antes de matarlo; lo que NO se puede
+            # hacer es quedarse esperando (eso fue el fallo del 3-dic).
+            if (( ++mudo >= 8 )); then
+                mudo=0
+                rescatar_shell || break
+            fi
+            ;;
+    esac
+done
+
+rm -f "$MARCA"
+
+# Reparación aplazada: mientras estaba bloqueado, «reparar-escritorio» no tocó
+# el shell a propósito. Si hubo cortes del monitor, ahora sí toca reponer
+# barras y fondo.
+if ! prueba && [[ -f "$PENDIENTE" ]]; then
+    rm -f "$PENDIENTE"
+    rm -f "${XDG_RUNTIME_DIR:-/tmp}/reparar-escritorio.sello"   # sin antirrebote
+    "$HOME/.local/bin/reparar-escritorio"
+fi
+exit 0

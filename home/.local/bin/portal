@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# portal — abre la página de registro de una red WiFi con portal cautivo
+#          (hoteles, aeropuertos, Invitados_Universidad, redes de congresos...).
+#
+# POR QUÉ HACE FALTA UN SCRIPT:
+#
+# 1) Un portal cautivo funciona secuestrando tu primera petición web y
+#    respondiendo con su propia página de registro. Solo puede hacerlo con
+#    **HTTP**: si pides HTTPS, el navegador detecta que quien responde no es
+#    quien dice ser y corta la conexión con un error de certificado. Por eso
+#    «no abre nada» cuando escribes google.com (que ya es HTTPS siempre).
+#    Este script pide a propósito una dirección HTTP sin cifrar.
+#
+# 2) Con NetBird conectado, /etc/resolv.conf apunta a su servidor DNS
+#    (100.86.x.x), que está al otro lado del túnel. En una red donde todavía
+#    no has pasado el portal no hay salida a internet, así que ese DNS no
+#    contesta y NADA se resuelve: ni el portal. Por eso el script lo detecta
+#    y propone bajarlo mientras te registras.
+
+set -u
+PRUEBA="http://ping.archlinux.org/nm-check.txt"   # igual que usa NetworkManager
+ESPERADO="NetworkManager is online"
+
+estado() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+
+# --- ¿Hay ya internet de verdad? -----------------------------------------
+if curl -sS -m 6 "$PRUEBA" 2>/dev/null | grep -q "$ESPERADO"; then
+    estado "Ya tienes internet: no hay ningún portal que pasar."
+    exit 0
+fi
+
+# --- ¿Nos estorba el DNS de NetBird? -------------------------------------
+netbird_bajado=no
+if ip link show wt0 &>/dev/null && grep -q "^nameserver 100\." /etc/resolv.conf; then
+    estado "NetBird está conectado y se ha quedado con el DNS."
+    echo "Mientras no pases el portal, su servidor de nombres no responde y no"
+    echo "se puede resolver ninguna dirección. Lo bajo un momento y lo vuelvo"
+    echo "a subir al terminar."
+    read -rp "¿Bajo NetBird ahora? [S/n] " r
+    if [[ ${r,,} != n* ]]; then
+        netbird down 2>/dev/null || sudo netbird down
+        netbird_bajado=si
+        sleep 2
+    fi
+fi
+
+# --- Buscar la página del portal -----------------------------------------
+estado "Buscando la página de registro..."
+respuesta=$(curl -sS -m 8 -o /dev/null -w '%{http_code} %{redirect_url}' "$PRUEBA" 2>&1)
+codigo=${respuesta%% *}
+destino=${respuesta#* }
+
+case "$codigo" in
+    30[0-9])  URL=$destino ;;                 # el portal redirige: esa es su página
+    200|511)  URL=$PRUEBA  ;;                 # responde él mismo en lugar del sitio real
+    *)        URL=$PRUEBA
+              echo "Respuesta rara ($respuesta). Lo intento igual." ;;
+esac
+
+echo "Abriendo: $URL"
+xdg-open "$URL" >/dev/null 2>&1 &
+
+# --- Esperar a que te autentiques ----------------------------------------
+estado "Escribe tus credenciales en el navegador. Espero hasta 3 minutos..."
+for _ in $(seq 36); do
+    sleep 5
+    if curl -sS -m 5 "$PRUEBA" 2>/dev/null | grep -q "$ESPERADO"; then
+        estado "Internet funcionando."
+        [[ $netbird_bajado == si ]] && { echo "Volviendo a levantar NetBird..."
+            netbird up 2>/dev/null || sudo netbird up; }
+        exit 0
+    fi
+done
+
+estado "Se acabó la espera y aún no hay salida a internet."
+echo "Si ya te registraste, vuelve a ejecutar «portal» para comprobarlo."
+[[ $netbird_bajado == si ]] && echo "OJO: NetBird sigue abajo. Súbelo con: netbird up"
+exit 1

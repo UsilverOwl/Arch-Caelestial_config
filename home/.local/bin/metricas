@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Lectura en vivo de métricas del AMDHX. Cortar con Ctrl+C.
+# Busca los sensores por NOMBRE porque su número cambia en cada arranque.
+for h in /sys/class/hwmon/hwmon*; do [ "$(cat "$h/name" 2>/dev/null)" = k10temp ] && K=$h; done
+for c in /sys/class/drm/card*/device; do [ -r "$c/gpu_busy_percent" ] && G=$c; done
+while :; do
+    printf '\rCPU %3d°C | GPU %3s%% %-8s | %5s W | RAM %-12s | carga %s   ' \
+        "$(( $(cat "$K/temp1_input") / 1000 ))" \
+        "$(cat "$G/gpu_busy_percent")" \
+        "$(awk '/\*/{print $2}' "$G/pp_dpm_sclk")" \
+        "$(sensors -u | awk '/power1_average/{printf "%.1f", $2; exit}')" \
+        "$(free -m | awk '/^Mem/{printf "%d/%d MiB", $3, $2}')" \
+        "$(cut -d' ' -f1 /proc/loadavg)"
+    sleep 1
+done

@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Lista todas las ventanas (de todos los escritorios) en un menú y enfoca la elegida.
+
+Uso: ventanas            (menú con fuzzel)
+     VENTANAS_MENU="cmd" ventanas   (otro menú: lee líneas por stdin y escribe la elegida)
+"""
+import json
+import os
+import shlex
+import subprocess
+import sys
+
+MENU = os.environ.get("VENTANAS_MENU", "fuzzel --dmenu --prompt 'Ventana: ' --width 60")
+
+clients = json.loads(subprocess.check_output(["hyprctl", "clients", "-j"]))
+clients = [c for c in clients if c.get("mapped", True) and c.get("class")]
+# las usadas más recientemente primero
+clients.sort(key=lambda c: c.get("focusHistoryID", 999))
+
+lines = {}
+for c in clients:
+    ws = c["workspace"]["name"].replace("special:", "★ ")
+    title = c["title"].replace("\n", " ")[:70]
+    label = f"{ws:>8}  {c['class']}  ·  {title}   [{c['address'][-4:]}]"
+    lines[label] = c["address"]
+
+if not lines:
+    sys.exit(0)
+
+try:
+    out = subprocess.run(
+        shlex.split(MENU), input="\n".join(lines), text=True, capture_output=True
+    ).stdout.rstrip("\n")
+except FileNotFoundError:
+    sys.exit("No encuentro el menú: instala fuzzel o define VENTANAS_MENU")
+
+addr = lines.get(out)
+if addr:
+    subprocess.run(["hyprctl", "dispatch", f'hl.dsp.focus({{ window = "address:{addr}" }})'], stdout=subprocess.DEVNULL)
+    subprocess.run(["hyprctl", "dispatch", "hl.dsp.window.bring_to_top()"], stdout=subprocess.DEVNULL)

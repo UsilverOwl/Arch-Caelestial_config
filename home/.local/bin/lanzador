@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Abre el lanzador de aplicaciones.
+# Si Caelestia está corriendo, usa el suyo; si no (modo juego), usa fuzzel.
+if pgrep -x qs >/dev/null; then
+    caelestia shell drawers toggle launcher
+else
+    exec fuzzel --prompt 'Abrir ❯ ' --width 45 \
+                --font 'CaskaydiaCove Nerd Font:size=13' --background 1a1b26ff --border-radius 10 --lines 12
+fi

@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""microfono - elige por donde entra el sonido, a mano.
+
+Uso:
+    microfono            MENU grafico (fuzzel) para elegir la entrada
+    microfono pc         microfono interno del mini-PC
+    microfono bluetooth  microfono de los audifonos Bluetooth
+    microfono limpio     deja la entrada actual pero avisa de como usar RNNoise
+    microfono estado     solo informa
+    microfono ciclo      rota entre las entradas (para un atajo de teclado)
+
+=======================================================================
+LA IDEA CENTRAL (lee esto antes de tocar nada)
+=======================================================================
+
+Hay DOS cosas distintas y conviene no confundirlas:
+
+1) QUE MICROFONO REAL se usa  -> es la "fuente por omision" de PipeWire.
+   Eso es lo que cambia este script.
+
+2) SI SE LIMPIA EL RUIDO      -> es la fuente virtual "Microfono limpio
+   (RNNoise)", definida en
+   ~/.config/pipewire/pipewire.conf.d/99-rnnoise-micro.conf
+
+La cadena de RNNoise NO esta fijada a un microfono concreto: captura de la
+fuente POR OMISION. Por eso el montaje funciona asi:
+
+    En Discord (o Meet, o Zoom) eliges UNA VEZ "Microfono limpio (RNNoise)".
+    Despues este script cambia por debajo de que microfono real se alimenta,
+    y la aplicacion no se entera ni hay que reconfigurarla.
+
+CUIDADO: 'rnnoise_source' NO debe ser nunca la fuente por omision, porque
+entonces se capturaria a si misma y se realimentaria. Este script se niega
+a ponerla, a proposito.
+
+=======================================================================
+TRAMPAS CONOCIDAS
+=======================================================================
+
+- El microfono interno del ALC245 tiene la ganancia analogica de captura muy
+  alta (se midio 'Capture' en 61/63 = +28,50 dB). Al 100% de volumen RECORTA:
+  medido max_volume 0.0 dB con solo ruido ambiente. Se dejo al 30%, que da
+  picos sobre -13 dB con la sala en silencio. Si te oyen bajo, subelo por
+  pasos y vuelve a medir; no lo pongas al 100%.
+
+- El microfono Bluetooth solo existe con el perfil 'headset-head-unit'.
+  WirePlumber cambia a ese perfil solo cuando una aplicacion ABRE la captura,
+  y vuelve a A2DP en cuanto la cierra. Es correcto que sea asi. Consecuencia:
+  mientras hablas por el micro Bluetooth, la MUSICA suena a 16 kHz mono,
+  porque HFP y A2DP no pueden convivir.
+
+- El micro Bluetooth es mSBC a 16 kHz mono y ese es el techo del Bluetooth
+  clasico. RNNoise limpia ruido; no sube el ancho de banda.
+
+Creado el 2026-12-12. Ver ~/Documentos/bluetooth-audio-amdhx.md
+"""
+
+import json
+import re
+import subprocess
+import sys
+
+VIRTUAL = "rnnoise_source"
+ICONOS = {
+    "pc": "audio-input-microphone",
+    "bluetooth": "blueman-headset",
+    "usb": "audio-card-usb",
+    "otro": "audio-input-microphone",
+}
+
+
+def pactl(*args, json_out=False):
+    cmd = ["pactl"]
+    if json_out:
+        cmd += ["-f", "json"]
+    cmd += list(args)
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    return r.returncode, r.stdout
+
+
+def aviso(titulo, cuerpo=""):
+    print(f"{titulo} {cuerpo}".rstrip())
+    subprocess.run(["notify-send", "-a", "microfono", "-t", "4000", titulo, cuerpo],
+                   capture_output=True)
+
+
+def fuentes():
+    """Fuentes reales, sin monitores y sin la virtual de RNNoise."""
+    rc, out = pactl("list", "sources", json_out=True)
+    if rc != 0:
+        return []
+    try:
+        datos = json.loads(out)
+    except json.JSONDecodeError:
+        return []
+    res = []
+    for s in datos:
+        nombre = s.get("name", "")
+        if nombre.endswith(".monitor") or nombre == VIRTUAL:
+            continue
+        props = s.get("properties", {}) or {}
+        desc = s.get("description") or nombre
+        if nombre.startswith("bluez_input"):
+            clase = "bluetooth"
+        elif "usb" in nombre.lower() or "usb" in str(props.get("device.bus", "")).lower():
+            clase = "usb"
+        elif nombre.startswith("alsa_input"):
+            clase = "pc"
+        else:
+            clase = "otro"
+        res.append({"name": nombre, "desc": desc, "clase": clase,
+                    "mute": s.get("mute", False)})
+    # el micro del PC primero, luego Bluetooth, luego el resto
+    orden = {"pc": 0, "bluetooth": 1, "usb": 2, "otro": 3}
+    res.sort(key=lambda x: (orden.get(x["clase"], 9), x["desc"]))
+    return res
+
+
+def por_omision():
+    rc, out = pactl("get-default-source")
+    return out.strip() if rc == 0 else ""
+
+
+def virtual_existe():
+    rc, out = pactl("list", "short", "sources")
+    return rc == 0 and VIRTUAL in out
+
+
+def poner(f):
+    if f["name"] == VIRTUAL:
+        aviso("microfono", "No se pone RNNoise por omision: se realimentaria.")
+        return False
+    rc, _ = pactl("set-default-source", f["name"])
+    if rc != 0:
+        aviso("microfono", f"No se pudo seleccionar {f['desc']}.")
+        return False
+    if f["mute"]:
+        pactl("set-source-mute", f["name"], "0")
+    extra = ""
+    if f["clase"] == "bluetooth":
+        extra = " · la musica bajara a 16 kHz mientras grabes"
+    aviso("Microfono: " + f["desc"], ("Limpio con RNNoise disponible" + extra)
+          if virtual_existe() else extra.strip(" ·"))
+    return True
+
+
+def menu(fs, actual):
+    if not fs:
+        aviso("microfono", "No hay ninguna entrada de sonido disponible.")
+        return None
+    ops = []
+    for f in fs:
+        marca = " ✓" if f["name"] == actual else ""
+        ops.append((f, f"{f['desc']}{marca}", ICONOS.get(f["clase"], ICONOS["otro"])))
+    entrada = "".join(f"{t}\0icon\x1f{i}\n" for _, t, i in ops)
+    r = subprocess.run(
+        ["fuzzel", "--dmenu", "--prompt=Microfono: ",
+         "--lines", str(len(ops)), "--width", "46",
+         "--icon-theme", "Papirus-Light"],
+        input=entrada, capture_output=True, text=True)
+    elegido = r.stdout.strip()
+    if not elegido:
+        return None
+    for f, etiqueta, _ in ops:
+        if etiqueta.strip() == elegido.strip():
+            return f
+    return None
+
+
+def estado():
+    act = por_omision()
+    print(f"fuente por omision : {act}")
+    print(f"RNNoise disponible : {'si' if virtual_existe() else 'NO'}")
+    print("entradas:")
+    for f in fuentes():
+        print(f"  {'*' if f['name'] == act else ' '} [{f['clase']:9}] "
+              f"{f['desc']}  ({f['name']})"
+              f"{'  [SILENCIADO]' if f['mute'] else ''}")
+    if virtual_existe():
+        print("\nEn Discord/Meet/Zoom elige 'Microfono limpio (RNNoise)' una vez;")
+        print("este script cambia por debajo que microfono real lo alimenta.")
+
+
+def main():
+    accion = (sys.argv[1] if len(sys.argv) > 1 else "menu").lower()
+    fs = fuentes()
+    act = por_omision()
+
+    if accion == "estado":
+        estado()
+        return 0
+
+    if accion in ("menu", ""):
+        f = menu(fs, act)
+        return 0 if (f and poner(f)) else 1
+
+    if accion == "ciclo":
+        if not fs:
+            aviso("microfono", "No hay entradas disponibles.")
+            return 1
+        idx = next((i for i, f in enumerate(fs) if f["name"] == act), -1)
+        return 0 if poner(fs[(idx + 1) % len(fs)]) else 1
+
+    if accion == "limpio":
+        if virtual_existe():
+            aviso("Microfono limpio (RNNoise)",
+                  "Elige esa fuente en la aplicacion; se alimenta de la entrada actual.")
+            return 0
+        aviso("microfono", "RNNoise no esta cargado. Revisa "
+                           "~/.config/pipewire/pipewire.conf.d/99-rnnoise-micro.conf")
+        return 1
+
+    alias = {"pc": "pc", "interno": "pc", "bluetooth": "bluetooth", "bt": "bluetooth",
+             "usb": "usb"}
+    clase = alias.get(accion)
+    if clase:
+        cand = [f for f in fs if f["clase"] == clase]
+        if not cand:
+            aviso("microfono", f"No hay ninguna entrada de tipo '{clase}'.")
+            return 1
+        return 0 if poner(cand[0]) else 1
+
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

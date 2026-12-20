@@ -1,0 +1,45 @@
+# Tema «robots de cuerda» para swaylock-plugin (orden «bloquear»).
+# Colores sacados del código de winduprobot (xscreensaver):
+#   cuerpo #7777AA · pies #AA2222 · suelo #0000FF
+#   burbujas: fondo #444444, borde #FFFF88, texto #FFFFFF
+# Formato de color: RRGGBBAA (las dos últimas cifras = opacidad, 00 a FF).
+
+# Tamaño del círculo
+indicator-radius=75
+indicator-thickness=6
+
+# Normal (mientras escribes): anillo color robot, centro translúcido
+ring-color=7777AACC
+inside-color=00000066
+line-color=00000000
+separator-color=00000000
+text-color=FFFFFFFF
+key-hl-color=FFFF88FF
+bs-hl-color=AA2222FF
+
+# Verificando (justo tras pulsar Enter): azul de la cuadrícula
+ring-ver-color=4466FFEE
+inside-ver-color=0000FF44
+line-ver-color=00000000
+text-ver-color=FFFFFFFF
+
+# Contraseña incorrecta: rojo de los pies
+ring-wrong-color=AA2222FF
+inside-wrong-color=AA222266
+line-wrong-color=00000000
+text-wrong-color=FFFFFFFF
+
+# Lo borraste todo: amarillo de las burbujas
+ring-clear-color=FFFF88CC
+inside-clear-color=00000066
+line-clear-color=00000000
+text-clear-color=FFFFFFFF
+
+# Bloq Mayús activado: naranja, para que se note
+indicator-caps-lock
+ring-caps-lock-color=FF9933EE
+inside-caps-lock-color=00000066
+line-caps-lock-color=00000000
+text-caps-lock-color=FFFFFFFF
+caps-lock-key-hl-color=FFFF88FF
+caps-lock-bs-hl-color=AA2222FF

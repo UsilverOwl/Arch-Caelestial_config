@@ -1,0 +1,7 @@
+caelestia-shell
+micromamba-bin
+netbird-bin
+pandoc-bin
+paru-debug
+rslsync
+swaylock-plugin

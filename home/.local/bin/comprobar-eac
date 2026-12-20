@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# comprobar-eac — ¿cumple esta máquina lo que exige Easy Anti-Cheat Linux v2?
+#
+# EAC v2 (el de la beta de Fortnite en Linux, 2 dic 2026) NO es un módulo del
+# kernel: corre en espacio de usuario con eBPF y, en vez de inspeccionar el
+# sistema, le pide al arranque que DEMUESTRE que no está manipulado. De ahí que
+# la lista sean casi todas garantías de arranque y no ajustes del juego.
+#
+# Siete comprobaciones. Las marcadas [BIOS] se tocan en la UEFI, las [kernel]
+# con parámetros de arranque, y la de la FIRMA no se arregla configurando nada.
+set -u
+ok=0; mal=0
+si()  { printf '  \033[32m✓\033[0m %-34s %s\n' "$1" "$2"; ok=$((ok+1)); }
+no()  { printf '  \033[31m✗\033[0m %-34s %s\n' "$1" "$2"; mal=$((mal+1)); }
+
+echo "Requisitos de Easy Anti-Cheat Linux v2 en $(uname -n)"
+echo
+
+# 1 [BIOS] Secure Boot. EAC exige que esté activo Y con llaves reconocidas.
+if [[ "$(bootctl status 2>/dev/null | grep -ci 'Secure Boot: enabled')" == 1 ]]; then
+    si "Secure Boot" "activo"
+else
+    no "Secure Boot" "DESACTIVADO  [BIOS]"
+fi
+
+# 2 [BIOS] TPM 2.0. En AMD suele llamarse fTPM; en Intel, PTT.
+if [[ -e /dev/tpmrm0 && "$(cat /sys/class/tpm/tpm0/tpm_version_major 2>/dev/null)" == 2 ]]; then
+    si "TPM 2.0" "presente"
+else
+    no "TPM 2.0" "ausente o desactivado  [BIOS]"
+fi
+
+# 3 Measured Boot: que el gestor de arranque extienda los PCR del TPM.
+if ls /sys/class/tpm/tpm0/pcr-sha256/0 >/dev/null 2>&1; then
+    si "Measured Boot (PCRs sha256)" "expuestos"
+else
+    no "Measured Boot (PCRs sha256)" "no expuestos"
+fi
+
+# 4 [BIOS] IOMMU, sin passthrough. AMD-Vi / VT-d en la UEFI.
+if ls /sys/class/iommu/ 2>/dev/null | grep -q .; then
+    si "IOMMU" "activo"
+else
+    no "IOMMU" "inactivo  [BIOS: AMD-Vi / VT-d]"
+fi
+
+# 5 [kernel] lockdown=integrity. Impide que root escriba en la memoria del
+#   kernel (/dev/mem, kprobes, etc.). Parámetro: lockdown=integrity
+estado_lockdown=$(cat /sys/kernel/security/lockdown 2>/dev/null || echo "?")
+if [[ "$estado_lockdown" == *"[integrity]"* || "$estado_lockdown" == *"[confidentiality]"* ]]; then
+    si "Kernel lockdown" "$estado_lockdown"
+else
+    no "Kernel lockdown" "$estado_lockdown  [kernel: lockdown=integrity]"
+fi
+
+# 6 [kernel] kexec deshabilitado: si no, se puede arrancar otro kernel sin pasar
+#   por la UEFI, y toda la cadena medida deja de valer. Parámetro: kexec_load_disabled=1
+if [[ "$(cat /proc/sys/kernel/kexec_load_disabled 2>/dev/null)" == 1 ]]; then
+    si "kexec" "deshabilitado"
+else
+    no "kexec" "HABILITADO  [kernel: kexec_load_disabled=1]"
+fi
+
+# 7 BPF LSM: el gancho sobre el que EAC v2 engancha su vigilancia en eBPF.
+if grep -qw bpf /sys/kernel/security/lsm 2>/dev/null; then
+    si "BPF LSM" "cargado"
+else
+    no "BPF LSM" "ausente  [kernel: lsm=...,bpf]"
+fi
+
+echo
+echo "Y la que de verdad decide:"
+# CORREGIDO 2026-12-18. La version anterior de este script decia que Arch no
+# podia cumplir EAC "por diseno", porque EAC exige llaves "gestionadas por tu
+# distribucion" y Arch solo documenta generar las tuyas con sbctl.
+#
+# ESO ERA FALSO, y el error importa porque empujaba a reinstalar sin necesidad.
+# La wiki de CachyOS lo dice al reves, textual:
+#     "You keep your own Secure Boot keys."
+#     eac-setup "enrolls them together with Microsoft's keys"
+# mas el certificado "CachyOS EAC CA".
+#
+# Lo que EAC comprueba NO son tus llaves de Secure Boot: es que el KERNEL y el
+# GESTOR DE ARRANQUE lleven la firma de la CA de EAC. Por eso la wiki insiste:
+#     "Never sign the EAC kernel or the CachyOS-signed systemd-boot with sbctl."
+#     "If sbctl signs them again with your own key, EAC no longer recognizes them."
+#
+# Conclusion: lo que a Arch le falta no es una politica de llaves, son TRES
+# PAQUETES FIRMADOS, y viven en el repositorio de CachyOS:
+#     linux-cachyos-eac            kernel firmado por la CA de EAC
+#     systemd-boot-cachyos-signed  gestor de arranque firmado por CachyOS
+#     cachyos-eac-signing-key      pone la CA de EAC en los certificados de sbctl
+#     cachyos-settings (>=1.4.4)   trae eac-setup y eac-status
+if pacman -Qq linux-cachyos-eac >/dev/null 2>&1; then
+    si "Kernel firmado por la CA de EAC" "linux-cachyos-eac instalado"
+elif grep -qE '^\[cachyos' /etc/pacman.conf 2>/dev/null; then
+    no "Kernel firmado por la CA de EAC" "repo de CachyOS anadido, falta el kernel"
+else
+    no "Kernel firmado por la CA de EAC" "falta linux-cachyos-eac"
+    cat <<'FIN'
+
+      Esto NO se arregla con parametros de arranque: hace falta un kernel
+      firmado. Pero tampoco hace falta reinstalar el sistema.
+
+      Epic probo Fortnite en: Bazzite, CachyOS, Fedora, Omarchy, Ubuntu.
+      Arch no esta en la lista, y la wiki de CachyOS NO documenta instalar
+      esto fuera de CachyOS: dar el paso en Arch es territorio no soportado.
+
+      Si aun asi se intenta, el arranque de esta maquina encaja bien: ESP en
+      /boot y systemd-boot, que es el gestor mejor soportado por eac-setup
+      (Limine y rEFInd tambien; GRUB es EXPERIMENTAL, "has seen little
+      testing so far").
+
+      OJO con dos cosas:
+        - DKMS deja de funcionar en la entrada EAC: "The EAC kernel only loads
+          modules that were signed when the kernel was built."
+        - Activar Secure Boot afecta a TODA la maquina. eac-setup enrola tus
+          llaves junto a las de Microsoft, asi que tu Arch puede seguir
+          arrancando, pero hay que firmar su UKI con sbctl (no instalado).
+FIN
+fi
+echo
+echo "Resumen: $ok cumplidas, $mal pendientes."
+echo "Aviso: activar Secure Boot en la UEFI afecta a TODO el equipo. Tu Arch"
+echo "arranca con una UKI SIN firmar, asi que dejaria de arrancar hasta que la"
+echo "firmes con sbctl (no esta instalado). Apunta como desactivar Secure Boot"
+echo "en la UEFI ANTES de activarlo: es la salida de emergencia."

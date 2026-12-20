@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""proyectar - conmuta la salida externa (videobeam) en Hyprland.
+
+Uso:
+    proyectar             MENU grafico (fuzzel) para elegir a mano
+    proyectar ciclo       cicla: espejo -> extendido -> apagado -> espejo
+    proyectar espejo      la misma imagen en las dos pantallas
+    proyectar extendido   el proyector como escritorio aparte, a la derecha
+    proyectar off         apaga la salida externa
+    proyectar estado      solo informa, no cambia nada
+
+DOS DECISIONES DE DISEÑO, por si hay que depurarlo en el futuro:
+
+1. Los monitores se localizan por DESCRIPCION, no por nombre. El ARZOPA ya se
+   reconecto una vez como DP-3 en lugar de DP-2: los nombres cambian entre
+   arranques, la descripcion (fabricante + modelo) no.
+
+2. NO se usa el modo "highrr" de Hyprland. "highrr" maximiza la FRECUENCIA, y
+   en el proyector Epson eso elige 800x600@60.32 Hz por encima de
+   1920x1080@60.00 Hz. Aqui se elige por area y solo se desempata por
+   frecuencia.
+"""
+import json
+import re
+import subprocess
+import sys
+
+PRINCIPAL = "arzopa"   # fragmento de la descripcion del monitor de escritorio
+
+ICONOS = {
+    "espejo": "video-display",
+    "extendido": "xfce4-display",
+    "solo": "video-television",
+    "off": "display-brightness",
+}
+
+
+def hypr(*args):
+    r = subprocess.run(["hyprctl", *args], capture_output=True, text=True)
+    return r.stdout
+
+
+def aviso(titulo, cuerpo=""):
+    print(f"{titulo} {cuerpo}".rstrip())
+    subprocess.run(["notify-send", "-a", "proyectar", "-t", "4000", titulo, cuerpo],
+                   capture_output=True)
+
+
+def partir(ms):
+    """Devuelve (principal, externo); externo es None si no hay segunda salida."""
+    main = next((m for m in ms if PRINCIPAL in (m.get("description") or "").lower()), None)
+    if main is None:                                    # reserva si cambia el monitor
+        main = next((m for m in ms if m.get("focused")), ms[0] if ms else None)
+    ext = next((m for m in ms if m is not main), None)
+    return main, ext
+
+
+def mejor_modo(m):
+    """(cadena_modo, ancho, alto) del modo de mayor area; desempata por frecuencia."""
+    mejor = None
+    for s in m.get("availableModes", []):
+        g = re.match(r"(\d+)x(\d+)@([\d.]+)", s)
+        if not g:
+            continue
+        w, h, r = int(g.group(1)), int(g.group(2)), float(g.group(3))
+        clave = (w * h, r)
+        if mejor is None or clave > mejor[0]:
+            mejor = (clave, f"{w}x{h}@{r:.2f}", w, h)
+    return mejor[1:] if mejor else (None, 0, 0)
+
+
+def logico(m):
+    """Tamano en pixeles logicos: lo que ve el gestor de ventanas tras la escala."""
+    s = m.get("scale") or 1
+    return round(m["width"] / s), round(m["height"] / s)
+
+
+def aplicar(**campos):
+    """Traduce a una llamada Lua hl.monitor y la despacha.
+
+    Hace falta la forma Lua porque la config esta en hyprland.lua:
+    'hyprctl keyword monitor ...' responde 'unknown request'.
+    """
+    pares = []
+    for k, v in campos.items():
+        if isinstance(v, bool):
+            pares.append(f"{k} = {'true' if v else 'false'}")
+        elif isinstance(v, str):
+            pares.append(f"{k} = '{v}'")
+        else:
+            pares.append(f"{k} = {v}")
+    salida = hypr("dispatch", "function() hl.monitor({ " + ", ".join(pares) + " }) end").strip()
+    if salida != "ok":
+        aviso("proyectar: error", salida or "hyprctl no respondio ok")
+        sys.exit(1)
+
+
+def menu(pri, ext, estado):
+    """Menu de fuzzel con iconos. Devuelve la accion elegida, o None."""
+    nombre = (ext.get("description") or ext["name"]).split()[0]
+    ops = [
+        ("espejo", f"Espejo  ·  la misma imagen en {nombre}", ICONOS["espejo"]),
+        ("extendido", f"Extendido  ·  {nombre} a la derecha", ICONOS["extendido"]),
+        ("off", f"Apagar  ·  dejar solo {pri['name']}", ICONOS["off"]),
+    ]
+    marcadas = [(k, ("● " if k == estado else "   ") + t, i) for k, t, i in ops]
+    # Protocolo dmenu de fuzzel: etiqueta \0 icon \x1f nombre-del-icono
+    entrada = "".join(f"{t}\0icon\x1f{i}\n" for _, t, i in marcadas)
+    r = subprocess.run(
+        ["fuzzel", "--dmenu", "--prompt=Proyector: ",
+         "--lines", str(len(marcadas)), "--width", "46",
+         "--icon-theme", "Papirus-Light"],
+        input=entrada, capture_output=True, text=True)
+    elegido = r.stdout.strip()
+    for clave, etiqueta, _ in marcadas:
+        if etiqueta.strip() == elegido.strip():
+            return clave
+    return None
+
+
+def main():
+    accion = (sys.argv[1] if len(sys.argv) > 1 else "menu").lower()
+    ms = json.loads(hypr("monitors", "all", "-j") or "[]")
+    pri, ext = partir(ms)
+
+    if pri is None:
+        aviso("proyectar", "Hyprland no reporta ningun monitor.")
+        return 1
+    if ext is None and accion != "estado":
+        aviso("proyectar", "No hay proyector conectado.")
+        return 1
+
+    apagado = bool(ext.get("disabled")) if ext else True
+    espejo = str(ext.get("mirrorOf", "none")) != "none" if ext else False
+    lw, lh = logico(pri)
+
+    if accion == "estado":
+        for m in [m for m in (pri, ext) if m]:
+            w, h = logico(m)
+            modo = f"{m['width']}x{m['height']}@{m.get('refreshRate', 0):.1f}"
+            est = "APAGADO" if m.get("disabled") else \
+                  ("espejo" if str(m.get("mirrorOf", "none")) != "none" else "propio")
+            print(f"{m['name']:<10} {modo:>18}  escala {m.get('scale')}  "
+                  f"logico {w}x{h}  [{est}]  {m.get('description', '')}")
+        return 0
+
+    if accion == "menu":
+        estado = "off" if apagado else ("espejo" if espejo else "extendido")
+        accion = menu(pri, ext, estado)
+        if accion is None:
+            return 0                       # cerro el menu sin elegir
+
+    if accion == "ciclo":
+        accion = "espejo" if apagado else ("extendido" if espejo else "off")
+
+    modo, w, _h = mejor_modo(ext)   # ext existe aqui: se filtro arriba
+
+    if accion == "espejo":
+        if not modo:
+            aviso("proyectar", "El proyector no reporta modos de video.")
+            return 1
+        # Escala que iguala el tamano logico al del monitor principal: asi el
+        # espejo sale sin reescalado ni bandas negras. 1920/1600 = 1.2
+        escala = round(w / lw, 4) if lw else 1
+        # disabled=False es imprescindible: si la salida venia apagada,
+        # Hyprland no la reactiva solo por darle modo y espejo.
+        aplicar(output=ext["name"], mode=modo, position="auto",
+                scale=escala, mirror=pri["name"], disabled=False)
+        aviso("Proyector: espejo", f"{modo} escala {escala} (copia de {pri['name']})")
+
+    elif accion in ("extendido", "extender"):
+        if not modo:
+            aviso("proyectar", "El proyector no reporta modos de video.")
+            return 1
+        # mirror='' es imprescindible: Hyprland NO borra el espejo al cambiar
+        # solo posicion y escala, y el monitor seguiria copiando al principal.
+        aplicar(output=ext["name"], mode=modo, position=f"{lw}x0",
+                scale=1, mirror="", disabled=False)
+        aviso("Proyector: extendido", f"{modo} a la derecha, en {lw}x0")
+
+    elif accion in ("off", "apagar"):
+        aplicar(output=ext["name"], disabled=True)
+        aviso("Proyector: apagado", f"{ext['name']} deshabilitado")
+
+    else:
+        print(__doc__)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

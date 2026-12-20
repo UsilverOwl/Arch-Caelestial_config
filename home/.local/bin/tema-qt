@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+# ──────────────────────────────────────────────────────────────────────────
+#  tema-qt — traduce el esquema de color de Caelestia a ~/.config/kdeglobals
+#
+#  ¿POR QUÉ EXISTE?
+#  Caelestia calcula 110 colores Material 3 y los guarda en
+#  ~/.local/state/caelestia/scheme.json. Los reparte a htop, btop, fuzzel,
+#  GTK, Discord… y para Qt escribe ~/.config/qtengine/*, que solo sirve si
+#  tienes instalado QtEngine (AUR, poco mantenido). Pero las aplicaciones
+#  Qt/KDE —Dolphin, Okular, el diálogo de archivos del portal de KDE— leen
+#  un fichero estándar y oficial: ~/.config/kdeglobals. Nadie lo escribía,
+#  así que Dolphin arrancaba con los colores de fábrica.
+#
+#  Este script rellena ese hueco: Material 3 -> roles de color de KDE.
+#
+#  SE EJECUTA SOLO. Caelestia tiene un gancho, "theme.postHook" en
+#  ~/.config/caelestia/shell.json, que corre tras cada cambio de esquema o
+#  de fondo de pantalla, y le pasa la paleta en la variable SCHEME_COLOURS.
+#  Si esa variable existe la usamos (es la paleta recién calculada); si no,
+#  leemos scheme.json. Así funciona igual a mano que desde el gancho.
+#
+#  OJO: las aplicaciones Qt leen kdeglobals AL ARRANCAR. Hay que cerrar y
+#  volver a abrir Dolphin para ver el cambio; no se repinta en caliente.
+# ──────────────────────────────────────────────────────────────────────────
+import json
+import os
+import sys
+from pathlib import Path
+
+ESQUEMA = Path.home() / ".local/state/caelestia/scheme.json"
+SALIDA = Path.home() / ".config/kdeglobals"
+
+
+def cargar():
+    """Devuelve (colores, modo, nombre).
+
+    La paleta del gancho si está, si no la del fichero de estado.
+    """
+    crudo = os.environ.get("SCHEME_COLOURS")
+    if crudo:
+        return (
+            json.loads(crudo),
+            os.environ.get("SCHEME_MODE", "light"),
+            os.environ.get("SCHEME_NAME", "esquema"),
+        )
+    if not ESQUEMA.is_file():
+        sys.exit(f"No encuentro {ESQUEMA}. ¿Has aplicado algún esquema?")
+    d = json.loads(ESQUEMA.read_text())
+    return d["colours"], d.get("mode", "light"), d.get("name", "esquema")
+
+
+def rgb(colores, *claves):
+    """Primer color que exista, de 'aabbcc' a '170,187,204' (formato KDE).
+
+    Se pasan varias claves como cadena de respaldo: no todos los esquemas
+    definen todos los roles (p. ej. 'success' falta en algunos).
+    """
+    for k in claves:
+        v = colores.get(k)
+        if v:
+            v = v.lstrip("#")
+            return f"{int(v[0:2],16)},{int(v[2:4],16)},{int(v[4:6],16)}"
+    raise KeyError(f"ninguna de estas claves está en el esquema: {claves}")
+
+
+def main():
+    c, modo, nombre = cargar()
+    C = lambda *k: rgb(c, *k)  # noqa: E731
+
+    # ── Los seis roles de KDE que no son fondo/texto ────────────────────
+    # Se usan los roles de Material (error/success/tertiary) en vez de las
+    # claves k* del esquema (knegative, kpositive…) porque en las variantes
+    # tonales esas salen con el tono rotado: en este esquema 'knegative' es
+    # AZUL, que para un aviso de error no sirve. 'error' sí es rojo siempre.
+    comunes = {
+        "ForegroundInactive": C("outline", "onSurfaceVariant"),
+        "ForegroundActive": C("primary"),
+        "ForegroundLink": C("klink", "primary"),
+        "ForegroundVisited": C("kvisited", "tertiary"),
+        "ForegroundNegative": C("error"),
+        "ForegroundNeutral": C("tertiary", "secondary"),
+        "ForegroundPositive": C("success", "kpositive", "primary"),
+        "DecorationFocus": C("primary"),
+        "DecorationHover": C("primaryContainer", "primary"),
+    }
+
+    def seccion(fondo, alterno, texto):
+        return {
+            "BackgroundNormal": C(*fondo),
+            "BackgroundAlternate": C(*alterno),
+            "ForegroundNormal": C(*texto),
+            **comunes,
+        }
+
+    secciones = {
+        # Ventanas y barras de herramientas.
+        "Colors:Window": seccion(("surfaceContainer",), ("surfaceContainerHigh",), ("onSurface",)),
+        # Listas y áreas de texto: el panel de archivos de Dolphin.
+        # Se usa el tono más claro para que el contenido "flote" sobre la
+        # ventana, igual que hace el shell con sus tarjetas.
+        "Colors:View": seccion(("surfaceContainerLowest",), ("surfaceContainerLow",), ("onSurface",)),
+        "Colors:Button": seccion(("surfaceContainerHigh",), ("surfaceContainerHighest",), ("onSurface",)),
+        "Colors:Tooltip": seccion(("inverseSurface",), ("inverseSurface",), ("inverseOnSurface",)),
+        "Colors:Complementary": seccion(("surfaceDim",), ("surfaceContainer",), ("onSurface",)),
+        "Colors:Header": seccion(("surfaceContainerHigh",), ("surfaceContainer",), ("onSurface",)),
+    }
+
+    # La selección va aparte: sobre el color primario, el texto y los
+    # enlaces tienen que contrastar con ÉL, no con el fondo de la ventana.
+    secciones["Colors:Selection"] = {
+        "BackgroundNormal": C("primary"),
+        "BackgroundAlternate": C("primaryContainer", "primary"),
+        "ForegroundNormal": C("onPrimary"),
+        "ForegroundInactive": C("onPrimary"),
+        "ForegroundActive": C("onPrimary"),
+        "ForegroundLink": C("onPrimary"),
+        "ForegroundVisited": C("onPrimary"),
+        "ForegroundNegative": C("onError", "onPrimary"),
+        "ForegroundNeutral": C("onPrimary"),
+        "ForegroundPositive": C("onPrimary"),
+        "DecorationFocus": C("primary"),
+        "DecorationHover": C("primaryContainer", "primary"),
+    }
+
+    texto = [
+        "# Generado por ~/.local/bin/tema-qt a partir del esquema de Caelestia.",
+        "# NO editar a mano: se reescribe en cada cambio de esquema o fondo.",
+        "",
+        "[General]",
+        "Name=Caelestia",
+        "ColorScheme=Caelestia",
+        f"AccentColor={C('primary')}",
+        "",
+        "[KDE]",
+        # Coherente con lo que Caelestia pide en qtengine/config.json.
+        "SingleClick=false",
+        "",
+        "[Icons]",
+        f"Theme=Papirus-{'Dark' if modo == 'dark' else 'Light'}",
+        "",
+        "[WM]",
+        f"activeBackground={C('primary')}",
+        f"activeForeground={C('onPrimary')}",
+        f"inactiveBackground={C('surfaceContainer')}",
+        f"inactiveForeground={C('onSurfaceVariant', 'onSurface')}",
+        "",
+    ]
+    for seccion_nombre, claves in secciones.items():
+        texto.append(f"[{seccion_nombre}]")
+        texto += [f"{k}={v}" for k, v in sorted(claves.items())]
+        texto.append("")
+
+    contenido = "\n".join(texto)
+
+    # Copia de seguridad solo la primera vez, para no acumular una por
+    # cambio de fondo de pantalla (el gancho corre muy a menudo).
+    if SALIDA.is_file():
+        previo = SALIDA.read_text()
+        if previo == contenido:
+            return  # nada que hacer: evita reescribir en cada fondo
+        if "tema-qt" not in previo.split("\n", 1)[0]:
+            copia = SALIDA.with_suffix(".bak-antes-de-tema-qt")
+            if not copia.exists():
+                copia.write_text(previo)
+                print(f"Guardé tu kdeglobals anterior en {copia}")
+
+    # Escritura atómica: se escribe al lado y se renombra, para que ninguna
+    # aplicación Qt llegue a leer un fichero a medias.
+    SALIDA.parent.mkdir(parents=True, exist_ok=True)
+    tmp = SALIDA.with_suffix(".tmp")
+    tmp.write_text(contenido)
+    tmp.replace(SALIDA)
+
+    if sys.stdout.isatty():
+        print(f"✓ {SALIDA} escrito  ({nombre} / modo {modo})")
+        print("  Cierra y vuelve a abrir Dolphin para verlo.")
+
+
+if __name__ == "__main__":
+    main()

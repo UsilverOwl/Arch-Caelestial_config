@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# bloquear — pantalla de bloqueo animada (Wind-up Robots de xscreensaver).
+#
+# El candado es swaylock-plugin, y el fondo lo pinta mpvpaper reproduciendo
+# un video en bucle. ¿Por qué un video y no el salvapantallas en vivo? Los
+# salvapantallas de xscreensaver son programas X11 antiguos y swaylock-plugin
+# solo acepta programas Wayland que pinten un fondo. Así que se grabó una vez:
+#   Xwayland :9 -fullscreen -geometry 2560x1440  +  alienbeacon -root
+#   +  ffmpeg x11grab (sin cursor), 2 min, con fundido final->inicio para que
+#   el bucle no tenga costura.
+# Para cambiar de animación: graba otra con «grabar-salvapantallas NOMBRE»
+# y cambia esta línea. También está alienbeacon-bloqueo.mp4.
+VIDEO="$HOME/.local/share/wallpapers/winduprobot-bloqueo.mp4"
+
+# Una sola instancia: el atajo (SUPER+L), la inactividad de Caelestia (15 min)
+# y hypridle (antes de suspender) pueden llamar a este script a la vez.
+# El flock es más fiable que mirar con pgrep si swaylock ya está, porque
+# durante un reintento el candado existe sin que haya un proceso visible.
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/bloquear.lock"
+flock -n 9 || exit 0
+
+# Si swaylock-plugin muere sin que hayas escrito la contraseña, Hyprland deja
+# la sesión bloqueada y pinta la pantalla roja de «lockscreen app died». Antes
+# había que pulsar SUPER+L para salir de ahí; este bucle lo hace solo, que es
+# lo mismo que hacía el atajo (lo permite misc.allow_session_lock_restore).
+# Salida 0 = desbloqueaste bien -> se termina. Salida distinta = se cayó.
+intentos=0
+while :; do
+    arranque=$SECONDS
+    swaylock-plugin --command "$HOME/.local/bin/bloquear-fondo '$VIDEO'" && break
+
+    # Si aguantó más de 30 s, la caída fue un hecho aislado: borrón y cuenta nueva.
+    (( SECONDS - arranque > 30 )) && intentos=0
+
+    # Pero si se cae una y otra vez, el problema es otro (configuración, PAM...)
+    # y seguir reintentando solo gastaría CPU y te dejaría sin poder entrar.
+    if (( ++intentos >= 5 )); then
+        notify-send -u critical "Pantalla de bloqueo" \
+          "swaylock-plugin se cayó 5 veces seguidas. Mira: journalctl --user -b -u ... o pulsa SUPER+L." 2>/dev/null
+        break
+    fi
+    sleep 1
+done

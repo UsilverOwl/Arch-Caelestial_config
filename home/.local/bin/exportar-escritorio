@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# exportar-escritorio — empaqueta el escritorio (Hyprland + Caelestia + scripts)
+# para reproducirlo en otra maquina o en otra distribucion.
+#
+# POR QUE EXISTE: el escritorio del usuario NO se reconstruye instalando paquetes.
+# Lo importante esta en tres sitios y dos de ellos no son reproducibles:
+#   1. ~/.config/quickshell/caelestia  -> es un CLON GIT SIN REMOTO, con
+#      commits propios en espanol y cambios sin confirmar. No se puede volver a
+#      clonar de ningun sitio: hay que copiarlo tal cual.
+#   2. ~/.local/bin                    -> 25 scripts escritos a medida.
+#   3. ~/.config/{hypr,caelestia,...}  -> la configuracion en si.
+#
+# NO incluye (a proposito):
+#   - ~/.local/bin/agy           274 MB de binario, se reinstala aparte
+#   - ~/.local/bin/conectar-wifi-universidad  toca credenciales 802.1X de la universidad;
+#                                se copia a mano si hace falta
+#   - ~/.local/share/wallpapers  455 MB; se copian aparte con rsync
+#   - ~/.local/state/claude      estado de Claude Code, no del escritorio
+set -euo pipefail
+
+DESTINO="${1:-$HOME/traslado-escritorio}"
+FECHA=$(date +%Y%m%d-%H%M)
+rm -rf "$DESTINO"
+mkdir -p "$DESTINO"/{config,local-bin,local-state,local-share}
+
+# --- 1. listas de paquetes ---
+pacman -Qqn > "$DESTINO/paquetes-repos.txt"
+pacman -Qqm > "$DESTINO/paquetes-aur.txt"
+
+# --- 2. configuracion ---
+for d in hypr caelestia quickshell mpv fuzzel kitty swaylock xscreensaver \
+         MangoHud wireplumber gtk-3.0 gtk-4.0; do
+    [[ -d "$HOME/.config/$d" ]] && cp -a "$HOME/.config/$d" "$DESTINO/config/"
+done
+
+# --- 3. scripts propios ---
+while IFS= read -r f; do
+    cp -a "$f" "$DESTINO/local-bin/"
+done < <(find "$HOME/.local/bin" -maxdepth 1 -type f \
+            ! -name 'agy' ! -name 'conectar-wifi-*' ! -name '*.bak-*')
+
+# --- 4. estado (que fondo, que salvapantallas, etc.) ---
+# Se excluye 'claude': es el estado de Claude Code, no del escritorio, y puede
+# llevar datos de sesion que no tienen por que viajar a otra maquina.
+for e in "$HOME"/.local/state/*; do
+    [[ "$(basename "$e")" == "claude" ]] && continue
+    cp -a "$e" "$DESTINO/local-state/" 2>/dev/null || true
+done
+
+# --- 5. el parche de WirePlumber, que no vive en .config ---
+[[ -d "$HOME/.local/share/wireplumber" ]] &&
+    cp -a "$HOME/.local/share/wireplumber" "$DESTINO/local-share/"
+
+# --- 6. la guia y la plantilla (restaurar.sh + plan de instalacion) ---
+# OJO: este script hace 'rm -rf $DESTINO' al empezar. Por eso restaurar.sh y
+# PLAN-INSTALACION.md NO viven en el paquete, sino en
+# ~/.local/share/exportar-escritorio, y se copian en cada regeneracion. La
+# primera version los tenia dentro y al regenerar se perdieron.
+cp -a "$HOME/caelestia-hyprland-guia.md" "$DESTINO/" 2>/dev/null || true
+PLANTILLA="$HOME/.local/share/exportar-escritorio"
+if [[ -d "$PLANTILLA" ]]; then
+    cp -a "$PLANTILLA"/. "$DESTINO/"
+    chmod 755 "$DESTINO/restaurar.sh" 2>/dev/null || true
+else
+    echo "AVISO: falta la plantilla en $PLANTILLA (restaurar.sh y el plan)"
+fi
+
+# --- 7. inventario, para saber que se llevo ---
+{
+    echo "# Inventario del traslado  ($FECHA)"
+    echo
+    echo "Maquina de origen: $(uname -srm), $(hostnamectl hostname 2>/dev/null)"
+    echo "Paquetes de repos: $(wc -l < "$DESTINO/paquetes-repos.txt")"
+    echo "Paquetes del AUR:  $(wc -l < "$DESTINO/paquetes-aur.txt")"
+    echo
+    echo "## Clon de Caelestia"
+    git -C "$HOME/.config/quickshell/caelestia" log -1 --format='commit %H%n fecha  %ci%n asunto %s' 2>/dev/null || echo "(sin git)"
+    echo " cambios sin confirmar:"
+    git -C "$HOME/.config/quickshell/caelestia" status --porcelain 2>/dev/null | sed 's/^/   /' || true
+    echo
+    echo "## Scripts incluidos"
+    ls -1 "$DESTINO/local-bin" | sed 's/^/ - /'
+} > "$DESTINO/INVENTARIO.md"
+
+du -sh "$DESTINO"
+echo "listo: $DESTINO"
