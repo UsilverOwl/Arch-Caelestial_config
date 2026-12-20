@@ -83,6 +83,7 @@
 .local/bin/reiniciar-shell
 .local/bin/reparar-escritorio
 .local/bin/resolucion
+.local/bin/respaldo-privado
 .local/bin/salvapantallas
 .local/bin/salvapantallas-ventana
 .local/bin/salvapantallas-video

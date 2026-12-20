@@ -2369,3 +2369,29 @@ se aplica hasta reiniciar el shell.
 Revertir: quitar las dos líneas `owl-nest` del dock en `shell.qml`, la regla y
 el atajo SUPER+Z de `hyprland.lua` (copia previa `hyprland.lua.bak-20261219-dock`)
 y reiniciar el shell (SUPER+SHIFT+R).
+
+## Respaldo privado cifrado y la llave de GitHub (20-dic-2026)
+
+**`respaldo-privado`** mete en UN archivo cifrado con contraseña (gpg, AES-256)
+todo lo que el repositorio público de dotfiles no lleva: `~/.ssh`, el token de
+Notion, Resilio (`~/.config/rslsync` y `~/.sync`), el módulo privado del panel de
+hábitos, el `.git` de Caelestia, `dotfiles/.privado`, la memoria de Claude y los
+fondos. Con `--con-sistema` añade las redes WiFi guardadas y copias de `/etc`.
+
+| orden | qué hace |
+|---|---|
+| `respaldo-privado` | crea `~/respaldo-privado-FECHA.tar.gz.gpg` (pausa Resilio mientras copia) |
+| `respaldo-privado --sin-fondos` | lo mismo sin los ~500 MB de fondos |
+| `respaldo-privado --ver ARCHIVO` | comprueba que se abre y enseña qué lleva |
+| `respaldo-privado --restaurar ARCHIVO` | en el equipo nuevo, después de `./restore.sh` |
+
+Nada se escribe sin cifrar en el disco (tar va directo a gpg; lo demás se prepara
+en la RAM). Si se olvida la contraseña no hay forma de abrirlo. Restaurar nunca
+pisa sin guardar antes `ARCHIVO.antes-FECHA`, y se niega si Resilio está en marcha.
+
+**El push a GitHub fallaba con «denied to deploy key»:** `~/.ssh/id_ed25519` está
+registrada como *llave de despliegue* del repositorio `daily-tasks-app` (solo abre
+ese repositorio), y GitHub no deja usar la misma llave como llave de la cuenta.
+Solución: una llave aparte para la cuenta, `~/.ssh/github_cuenta`, registrada en
+GitHub → Settings → SSH and GPG keys. `~/dotfiles` la usa por su
+`git config core.sshCommand`; lo demás sigue con la de siempre.

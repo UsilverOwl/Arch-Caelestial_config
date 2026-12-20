@@ -1,0 +1,225 @@
+#!/usr/bin/env bash
+# respaldo-privado — mete en UN archivo cifrado con contraseña todo lo que el
+# repositorio público de dotfiles NO lleva: llaves SSH, tokens, Resilio, el
+# módulo privado del panel de hábitos, fondos de pantalla...
+#
+#   respaldo-privado [CARPETA]                 crea respaldo-privado-FECHA.tar.gz.gpg (en ~ si no dices dónde)
+#   respaldo-privado --sin-fondos [CARPETA]    lo mismo sin los ~500 MB de fondos e imágenes
+#   respaldo-privado --con-sistema [CARPETA]   añade copias de /etc: redes WiFi guardadas (con sus
+#                                              contraseñas), pacman.conf, sudoers.d... Pide sudo.
+#   respaldo-privado --ver ARCHIVO             enseña qué hay dentro (pide la contraseña)
+#   respaldo-privado --restaurar ARCHIVO       lo devuelve a su sitio en un equipo nuevo
+#
+# POR QUÉ ASÍ:
+# - Cifrado simétrico de gpg (AES-256): no hay llaves que guardar, solo la
+#   contraseña. gpg viene en cualquier Arch; para abrirlo a mano, sin este script:
+#       gpg -d ARCHIVO | tar -xz
+# - Nada se escribe SIN CIFRAR en el disco: tar va directo a gpg por una tubería,
+#   y lo que hay que preparar (copias de /etc, el LEEME) se prepara en la RAM
+#   ($XDG_RUNTIME_DIR), que se borra al terminar.
+# - La contraseña la pide gpg en pantalla: nunca va en la línea de órdenes, y
+#   --no-symkey-cache evita que se quede recordada.
+# - Si olvidas la contraseña NO hay forma de recuperar nada. Guárdala en tu
+#   gestor de contraseñas.
+set -euo pipefail
+
+FECHA=$(date +%Y%m%d)
+RAM=${XDG_RUNTIME_DIR:-/tmp}
+
+# --- Qué se guarda (rutas dentro de tu carpeta personal) ---
+SECRETOS=(
+    .ssh                                     # llaves SSH (GitHub, servidores) y su config
+    .config/dailytasks                       # token de Notion del panel de hábitos
+    .config/rslsync                          # configuración de Resilio Sync
+    .sync                                    # identidad de Resilio y claves de tus carpetas
+    .config/systemd/user/rslsync.service.d   # ajustes del servicio de Resilio
+    .config/netbird
+    dotfiles/.privado                        # reglas de anonimización del repositorio público
+    Proyectos/daily-tasks-app                # módulo PRIVADO del panel de hábitos (con su git)
+    .config/quickshell/caelestia/.git        # historial de tus cambios a Caelestia (rama owl-nest)
+    .config/quickshell/caelestia/modules/dailytasks   # enlace al módulo de arriba
+)
+FONDOS=(.local/share/wallpapers Imágenes)
+# Rutas de /etc para --con-sistema
+SISTEMA=(etc/NetworkManager/system-connections etc/pacman.conf etc/sudoers.d
+         usr/local/bin etc/systemd/system/eac-retirar-npu.service)
+
+modo=crear; fondos=1; sistema=0; destino=$HOME; archivo=
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --sin-fondos)  fondos=0 ;;
+        --con-sistema) sistema=1 ;;
+        --ver)         modo=ver; archivo=${2:?falta el ARCHIVO}; shift ;;
+        --restaurar)   modo=restaurar; archivo=${2:?falta el ARCHIVO}; shift ;;
+        -h|--help)     sed -n '2,23p' "$0"; exit 0 ;;
+        -*)            echo "Opción desconocida: $1" >&2; exit 2 ;;
+        *)             destino=$1 ;;
+    esac
+    shift
+done
+
+export GPG_TTY=$(tty 2>/dev/null || true)
+GPG=(gpg --no-symkey-cache)
+
+# ============================ VER ============================
+if [[ $modo == ver ]]; then
+    # Cuenta archivos por carpeta: 1 nivel para .ssh, .sync e Imágenes; hasta 3 para el resto
+    "${GPG[@]}" --decrypt "$archivo" | tar -tz | awk -F/ '
+        /\/$/ { next }
+        { d = ($1 == ".ssh" || $1 == ".sync" || $1 == "Imágenes") ? 1 : 3
+          k = $1; for (i = 2; i <= d && i < NF; i++) k = k "/" $i
+          c[k]++ }
+        END { for (k in c) printf "%6d  %s\n", c[k], k }' | sort -k2
+    exit 0
+fi
+
+# ========================= RESTAURAR =========================
+if [[ $modo == restaurar ]]; then
+    [[ -f "$archivo" ]] || { echo "No existe: $archivo" >&2; exit 1; }
+    if systemctl --user is-active -q rslsync 2>/dev/null; then
+        echo "Resilio Sync está en marcha. Páralo antes (systemctl --user stop rslsync)," >&2
+        echo "o su identidad restaurada chocará con la que está usando ahora." >&2
+        exit 1
+    fi
+    # Se abre en la RAM si cabe (el doble del archivo, por si acaso); si no, en ~.
+    tam=$(stat -c %s "$archivo")
+    libre=$(( $(df --output=avail -B1 "$RAM" | tail -1) ))
+    base=$RAM; (( libre > tam * 2 )) || base=$HOME
+    abierto=$(mktemp -d -p "$base" respaldo-abierto.XXXXXX)
+    trap 'rm -rf "$abierto"' EXIT
+    chmod 700 "$abierto"
+
+    echo "Abriendo $archivo (gpg te pedirá la contraseña)..."
+    "${GPG[@]}" --decrypt "$archivo" | tar -xz -C "$abierto"
+
+    excluir=(--exclude=/_respaldo)
+    if [[ ! -d "$HOME/dotfiles/.git" ]]; then
+        excluir+=(--exclude=/dotfiles)
+        echo "AVISO: no existe ~/dotfiles (clona primero el repositorio público)."
+        echo "       Las reglas de .privado/ no se restauran esta vez."
+    fi
+    # -c compara por contenido; -b: si un archivo ya existe y es DISTINTO, el viejo
+    # queda como ARCHIVO.antes-FECHA
+    rsync -a -c -b --suffix=".antes-$FECHA" "${excluir[@]}" "$abierto"/ "$HOME"/
+    [[ -d "$HOME/.ssh" ]] && chmod 700 "$HOME/.ssh" &&
+        find "$HOME/.ssh" -maxdepth 1 -type f ! -name '*.pub' -exec chmod 600 {} +
+    echo "Restaurado en tu carpeta personal."
+
+    sis="$abierto/_respaldo/sistema"
+    if [[ -d "$sis/etc/NetworkManager/system-connections" ]]; then
+        read -r -p "¿Restaurar también las redes WiFi guardadas? Pide sudo. [s/N] " r
+        if [[ $r == [sS]* ]]; then
+            sudo cp -a "$sis/etc/NetworkManager/system-connections/." /etc/NetworkManager/system-connections/
+            sudo chown -R root:root /etc/NetworkManager/system-connections
+            sudo find /etc/NetworkManager/system-connections -type f -exec chmod 600 {} +
+            sudo nmcli connection reload && echo "Redes WiFi restauradas."
+        fi
+        rm -rf "$sis/etc/NetworkManager"   # lleva contraseñas: no sale de la RAM
+    fi
+    if [[ -d "$sis" ]]; then
+        ref="$HOME/respaldo-sistema-referencia-$FECHA"
+        cp -a "$sis" "$ref"
+        echo "Copias de /etc y /usr/local/bin PARA CONSULTAR (no se instalan solas,"
+        echo "dependen del equipo): $ref"
+    fi
+    echo
+    sed -n '/^DESPUÉS DE RESTAURAR/,$p' "$abierto/_respaldo/LEEME.txt"
+    exit 0
+fi
+
+# =========================== CREAR ===========================
+command -v gpg >/dev/null || { echo "Falta gpg (sudo pacman -S gnupg)" >&2; exit 1; }
+mkdir -p "$destino"
+salida="$destino/respaldo-privado-$FECHA.tar.gz.gpg"
+[[ -e "$salida" ]] && salida="$destino/respaldo-privado-$(date +%Y%m%d-%H%M).tar.gz.gpg"
+
+# Lista final: solo lo que existe
+cd "$HOME"
+incluir=()
+for p in "${SECRETOS[@]}" .local/bin/conectar-wifi-* .claude/projects/*/memory; do
+    if [[ -e "$p" || -L "$p" ]]; then incluir+=("$p"); fi
+done
+if [[ $fondos -eq 1 ]]; then
+    for p in "${FONDOS[@]}"; do
+        if [[ -e "$p" ]]; then incluir+=("$p"); fi
+    done
+fi
+
+# Preparación en la RAM
+prep=$(mktemp -d -p "$RAM" respaldo-prep.XXXXXX)
+resilio_parado=0
+limpiar() {
+    rm -rf "$prep"
+    rm -f "$salida.parcial"
+    if [[ $resilio_parado -eq 1 ]]; then
+        systemctl --user start rslsync && echo "Resilio Sync vuelve a estar en marcha."
+    fi
+}
+trap limpiar EXIT
+chmod 700 "$prep"
+mkdir -p "$prep/_respaldo"
+
+if [[ $sistema -eq 1 ]]; then
+    echo "Copiando de /etc (sudo te pedirá tu contraseña de usuario)..."
+    sudo -v
+    mkdir -p "$prep/_respaldo/sistema"
+    sudo tar --ignore-failed-read -C / -cf - "${SISTEMA[@]}" 2>/dev/null |
+        tar -xf - -C "$prep/_respaldo/sistema"
+fi
+
+cat > "$prep/_respaldo/LEEME.txt" <<EOF
+Respaldo privado del $(date '+%Y-%m-%d %H:%M'), equipo $(cat /etc/hostname 2>/dev/null || echo '?').
+Hecho con ~/.local/bin/respaldo-privado. Es el complemento PRIVADO del repositorio
+público de dotfiles: aquí va lo que nunca debe publicarse.
+
+CONTENIDO (rutas dentro de la carpeta personal):
+$(printf '  %s\n' "${incluir[@]}")
+$( [[ $sistema -eq 1 ]] && echo "  _respaldo/sistema/  (copias de /etc y /usr/local/bin)" )
+
+ABRIRLO A MANO (sin el script):
+  gpg -d ARCHIVO | tar -xz -C CARPETA_VACIA
+
+EN UN EQUIPO NUEVO, EN ESTE ORDEN:
+  1. Instala Arch con Hyprland, clona el repositorio público en ~/dotfiles,
+     instala los paquetes y ejecuta ./restore.sh (ver su README).
+  2. respaldo-privado --restaurar ARCHIVO   (el script llega con el paso 1)
+
+DESPUÉS DE RESTAURAR:
+  - Resilio Sync: systemctl --user enable --now rslsync
+    OJO: la identidad de Resilio es la del equipo viejo. Úsala solo si el viejo
+    ya no va a sincronizar; si los dos siguen vivos, enlaza el nuevo como un
+    dispositivo más desde la app.
+  - NetBird: equipo nuevo = par nuevo. Usa tu clave de instalación con
+    --setup-key-file (nunca pegada en un chat ni en la línea de órdenes).
+  - Panel de hábitos: el enlace modules/dailytasks apunta a ~/Proyectos/daily-tasks-app,
+    que viene en el respaldo. Reinicia la barra (reiniciar-shell).
+  - Llaves SSH: comprueba con  ssh -T git@github.com
+  - Temporizadores: systemctl --user enable --now daily-tasks-pull.timer
+EOF
+
+# Pausar Resilio: copiar su base de datos mientras escribe la dejaría a medias
+if [[ " ${incluir[*]} " == *" .sync "* ]] && systemctl --user is-active -q rslsync 2>/dev/null; then
+    echo "Pauso Resilio Sync mientras copio su carpeta (vuelve solo al terminar)..."
+    systemctl --user stop rslsync && resilio_parado=1
+fi
+
+echo "Empaquetando y cifrando ($(du -shc "${incluir[@]}" 2>/dev/null | tail -1 | cut -f1) sin comprimir)."
+echo "gpg te pedirá una contraseña DOS veces. Si la olvidas, no hay forma de abrirlo."
+set +e
+tar -C "$HOME" -czf - --exclude=node_modules --exclude=.venv --exclude=__pycache__ \
+    "${incluir[@]}" -C "$prep" _respaldo |
+    "${GPG[@]}" --symmetric --cipher-algo AES256 --s2k-mode 3 --s2k-digest-algo SHA512 \
+        --s2k-count 65011712 --compress-algo none --output "$salida.parcial"
+estados=("${PIPESTATUS[@]}")
+set -e
+# tar devuelve 1 si algún archivo cambió mientras lo leía: el respaldo sirve igual.
+if [[ ${estados[0]} -gt 1 || ${estados[1]} -ne 0 ]]; then
+    echo "FALLÓ (tar=${estados[0]}, gpg=${estados[1]}). No se ha guardado nada." >&2
+    exit 1
+fi
+mv "$salida.parcial" "$salida"
+chmod 600 "$salida"
+echo
+echo "Listo: $salida ($(du -h "$salida" | cut -f1))"
+echo "Cópialo a una memoria USB o a otro sitio FUERA de este equipo."
+echo "Para comprobar que se abre:  respaldo-privado --ver \"$salida\""

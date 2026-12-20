@@ -52,7 +52,7 @@ La lista completa de cambios sobre el Caelestia original está en
 | Bloqueo y salvapantallas | `candado`, `salvapantallas`, `salvapantallas-video`, `frase-gromacs` (frases al estilo «GROMACS reminds you» en la pantalla de bloqueo) |
 | Juegos | `modo-juego` (apaga lo que roba CPU y GPU mientras juegas), `comprobar-eac` (¿cumple el equipo lo que pide Easy Anti-Cheat?) |
 | Fondos | `fondo` (selector de fondos animados o imágenes, con miniaturas) |
-| Sistema | `actualizar-sistema` (actualiza Arch en el orden correcto y comprueba después), `reiniciar-shell`, `reparar-escritorio`, `metricas`, `exportar-escritorio` |
+| Sistema | `actualizar-sistema` (actualiza Arch en el orden correcto y comprueba después), `respaldo-privado` (secretos y fondos en un archivo cifrado; ver «Equipo nuevo»), `reiniciar-shell`, `reparar-escritorio`, `metricas`, `exportar-escritorio` |
 | Ventanas | `ventanas` (buscador de ventanas, `SUPER + W`), `lanzador`, `vigilar-ventanas` |
 | Ciencia | `vmd`, `pymol-docking` (PyMOL con el plugin DockingPie) |
 
@@ -117,13 +117,32 @@ systemctl --user daemon-reload
 systemctl --user enable --now pantalla-vigia.timer
 ```
 
-**4. Lo que el repositorio NO trae** (a propósito), y cómo traerlo:
+**4. Lo que el repositorio NO trae** (a propósito) viaja en un **respaldo
+privado cifrado**: llaves SSH, tokens, la configuración y la identidad de Resilio
+Sync, el módulo privado del panel de hábitos, el historial de git de Caelestia y
+los fondos de pantalla. En el equipo viejo:
+
+```bash
+respaldo-privado                # crea ~/respaldo-privado-FECHA.tar.gz.gpg (pide una contraseña)
+respaldo-privado --con-sistema  # además, las redes WiFi guardadas y copias de /etc (pide sudo)
+respaldo-privado --ver ARCHIVO  # comprobar que se abre y qué lleva
+```
+
+Cópialo a una memoria USB. En el equipo nuevo, **después** del paso 2:
+
+```bash
+respaldo-privado --restaurar /ruta/al/respaldo-privado-FECHA.tar.gz.gpg
+```
+
+No pisa nada sin guardar antes una copia (`ARCHIVO.antes-FECHA`). Sin el script,
+también se abre con `gpg -d ARCHIVO | tar -xz`. Si se olvida la contraseña, no
+hay forma de recuperarlo.
+
+Y lo que tampoco va en ninguno de los dos:
 
 | qué | cómo |
 |---|---|
-| Claves SSH, tokens, contraseñas del WiFi | de una copia **privada** tuya (memoria USB cifrada, gestor de contraseñas). Nunca en este repositorio. |
-| Fondos de pantalla y vídeos | son pesados: cópialos aparte a `~/.local/share/wallpapers` y `~/Imágenes`. |
-| Panel de hábitos (Daily Tasks) | repositorio privado: clónalo en `~/.config/quickshell/caelestia/modules/dailytasks` y pon el token de Notion en `~/.config/dailytasks/token` (permisos 600). Sin él, quita las líneas marcadas con `// owl-nest` en `modules/dashboard/`. |
+| Panel de hábitos sin el respaldo | es un módulo privado. Sin él, quita las líneas marcadas con `// owl-nest` en `modules/dashboard/`. |
 | Cambios de sistema (`/etc`, kernel, arranque) | no son de usuario: la guía explica cada uno y por qué se hizo. |
 | Ajustes de este hardware | el parche de audio del ALC245, los modos del monitor y la gráfica AMD: revísalos si tu equipo es otro. |
 
