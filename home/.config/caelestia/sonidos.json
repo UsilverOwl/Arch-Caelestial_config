@@ -1,0 +1,16 @@
+{
+    "activado": true,
+    "appsSilenciadas": [
+        "Spotify",
+        "discord",
+        "Slack",
+        "Signal"
+    ],
+    "bluetooth": true,
+    "notificaciones": true,
+    "respetarNoMolestar": true,
+    "tema": "ocean",
+    "urgentes": true,
+    "usb": true,
+    "volumen": 0.7
+}

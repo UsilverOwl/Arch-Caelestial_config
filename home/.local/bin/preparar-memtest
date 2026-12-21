@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# preparar-memtest — pone el test de memoria RAM (memtest86+) en el menú de arranque.
+#
+#   sudo preparar-memtest
+#
+# POR QUÉ (2026-12-20): en tres semanas hubo dos fallos del kernel por memoria
+# corrupta, cada uno en una parte distinta (amdgpu el 1-dic, kswapd/fsnotify el
+# 20-dic). Eso puede ser un bug del driver de la gráfica… o la RAM. memtest86+
+# arranca SIN Linux y escribe/lee toda la RAM con patrones: si la RAM falla, lo ve.
+#
+# QUÉ HACE, en orden:
+#   1. Instala memtest86+-efi → deja /boot/memtest86+/memtest86x64.efi
+#   2. Lo FIRMA con tu llave de sbctl. Secure Boot está activado y la placa no
+#      arranca nada sin firma. «-s» lo apunta en sbctl, que lo vuelve a firmar
+#      solo en cada actualización.
+#      ⚠️ NO toca el kernel EAC ni el systemd-boot de CachyOS: esos nunca se
+#      refirman (EAC dejaría de reconocerlos). Solo se firma el archivo de memtest.
+#   3. Crea la entrada del menú /boot/loader/entries/zz-memtest86+.conf
+#   4. COMPRUEBA que la opción que arranca por defecto sigue siendo la misma. Si
+#      la entrada nueva la cambiara (el equipo arrancaría siempre en el test), la
+#      borra y avisa.
+#   5. Enseña la firma y el menú resultante.
+#
+# Deshacer: sudo rm /boot/loader/entries/zz-memtest86+.conf
+#           sudo sbctl remove-file /boot/memtest86+/memtest86x64.efi
+#           sudo pacman -Rns memtest86+-efi
+set -euo pipefail
+
+EFI=/boot/memtest86+/memtest86x64.efi
+ENTRADA=/boot/loader/entries/zz-memtest86+.conf
+
+[[ $EUID -eq 0 ]] || { echo "Hay que ejecutarlo con sudo:  sudo $(basename "$0")"; exit 1; }
+command -v sbctl >/dev/null || { echo "Falta sbctl."; exit 1; }
+
+por_defecto() {   # id de la entrada que arranca por defecto
+    bootctl list --no-pager --json=short 2>/dev/null | python3 -I -c '
+import json, sys
+for e in json.load(sys.stdin):
+    if e.get("isDefault"):
+        print(e.get("id", "")); break'
+}
+
+echo "== 1. Instalando memtest86+-efi"
+pacman -S --needed --noconfirm memtest86+-efi
+[[ -f $EFI ]] || { echo "No apareció $EFI: no sigo."; exit 1; }
+
+echo "== 2. Firmando el test con tu llave de sbctl"
+sbctl sign -s "$EFI"
+
+echo "== 3. Entrada del menú de arranque"
+antes=$(por_defecto)
+echo "   Arranque por defecto ahora: ${antes:-(no se pudo leer)}"
+if [[ -f $ENTRADA ]]; then
+    echo "   Ya existía $ENTRADA: no la toco."
+else
+    cat > "$ENTRADA" <<'EOF'
+title   Memtest86+ (test de memoria RAM)
+efi     /memtest86+/memtest86x64.efi
+EOF
+    echo "   Creada $ENTRADA"
+fi
+
+echo "== 4. ¿Sigue igual el arranque por defecto?"
+despues=$(por_defecto)
+if [[ -n $antes && $antes != "$despues" ]]; then
+    rm -f "$ENTRADA"
+    echo "   ✗ La entrada nueva cambiaba el arranque por defecto ($antes → $despues)."
+    echo "     La he BORRADO para no arrancar siempre en el test. Avísale a Claude."
+    exit 2
+fi
+echo "   ✓ Sigue siendo: ${despues:-(no se pudo leer)}"
+
+echo "== 5. Comprobaciones"
+echo "-- Firma del test:"
+sbctl verify 2>&1 | grep -i memtest || echo "   (sbctl verify no lo lista: revisa la salida completa con 'sudo sbctl verify')"
+echo "-- Menú de arranque:"
+bootctl list --no-pager 2>/dev/null | grep -E 'title:|id:' | sed 's/^/   /'
+echo
+echo "Listo. Para hacer el test: reinicia, elige «Memtest86+» en el menú y déjalo"
+echo "toda la noche (al menos 2 pasadas completas). Errores en rojo = RAM mala."

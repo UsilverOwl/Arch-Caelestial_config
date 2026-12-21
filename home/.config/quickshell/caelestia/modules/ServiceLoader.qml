@@ -12,6 +12,7 @@ Scope {
         Notifs;
         Players;
         Brightness;
+        Sonidos; // owl-nest: arranca ya el vigilante de USB/Bluetooth de los sonidos
         Weather.reload();
 
         if (GlobalConfig.utilities.vpn.enabled)

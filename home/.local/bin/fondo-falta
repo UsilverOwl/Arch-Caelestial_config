@@ -11,6 +11,10 @@
 # Excepción: con «-s», mpvpaper se cierra a propósito cuando queda tapado y
 # deja un vigilante «mpvpaper-holder» que lo revive. Si está el vigilante, la
 # ausencia de capa es intencionada.
+#
+# 2026-12-20: si el fondo elegido es una IMAGEN, ya no lo dibuja mpvpaper sino
+# Caelestia (ver «fondo»). Entonces se mira la capa «caelestia-background», que
+# shell.json tenga el fondo encendido y que Caelestia apunte a esa imagen.
 set -u
 pgrep -x mpvpaper-holder >/dev/null && exit 1
 python3 - <<'PY'
@@ -20,9 +24,26 @@ def h(*a):
                       capture_output=True, text=True).stdout or "{}")
 mons = [m["name"] for m in h("monitors") if not m.get("disabled")]
 capas = h("layers")
+from pathlib import Path
+home = Path.home()
+try:
+    elegido = (home / ".local/state/fondo-actual").read_text().strip()
+except OSError:
+    elegido = ""
+imagen = elegido.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
+capa = "caelestia-background" if imagen else "mpvpaper"
 falta = [m for m in mons
-         if not any(l.get("namespace") == "mpvpaper"
+         if not any(l.get("namespace") == capa
                     for niv in capas.get(m, {}).get("levels", {}).values()
                     for l in niv)]
+if imagen and not falta:
+    try:
+        cfg = json.loads((home / ".config/caelestia/shell.json").read_text())
+        encendido = cfg.get("background", {}).get("wallpaperEnabled") is True
+        ruta = (home / ".local/state/caelestia/wallpaper/path.txt").read_text().strip()
+    except (OSError, ValueError):
+        encendido, ruta = False, ""
+    if not encendido or ruta != elegido:
+        falta = ["(Caelestia no muestra la imagen elegida)"]
 sys.exit(0 if falta else 1)
 PY

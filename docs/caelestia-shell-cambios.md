@@ -19,22 +19,48 @@ con las modificaciones propias que se listan aquí (GPL-3.0, sección 5a).
 - 2026-12-19 — Dock de cristal líquido (owl-nest)
 - 2026-12-19 — Dock: selector de apps con buscador (owl-nest)
 - 2026-12-20 — Dock: más delgado y tamaño ajustable con − / + (owl-nest)
+- 2026-12-20 — Barra: iconos reales, mezclador por app, app Espectro y sonidos (owl-nest)
+- 2026-12-20 — Espectro: el número de barras se reparte en el dibujo, sin reiniciar cava (owl-nest)
+- 2026-12-20 — Espectro: los deslizadores traducen la posición al rango de cada ajuste (owl-nest)
+- 2026-12-21 — Animaciones estilo macOS: curvas suaves y lupa en los iconos de la barra (owl-nest)
 
 ## Archivos modificados o añadidos
 
-     modules/dashboard/Content.qml          |  25 +++
-     modules/dashboard/Dash.qml             |  20 +++
-     modules/dock/Dock.qml                  | 321 ++++++++++++++++++++++++++++++++++++
-     modules/dock/DockItem.qml              | 206 +++++++++++++++++++++++
-     modules/dock/DockPicker.qml            | 246 ++++++++++++++++++++++++++++
-     modules/dock/DockWindow.qml            | 467 +++++++++++++++++++++++++++++++++++++++++++++++++++++
-     modules/dock/Glass.qml                 | 100 ++++++++++++
-     modules/dock/SizeControl.qml           |  69 ++++++++
-     modules/lock/NotifDock.qml             |  41 ++++-
-     modules/lock/NotifGroup.qml            |  34 +++-
-     modules/notifications/Notification.qml |  10 +-
-     modules/overview/Overview.qml          | 314 +++++++++++++++++++++++++++++++++++
-     modules/sidebar/NotifGroup.qml         |   9 +-
-     shell.qml                              |   4 +
-     utils/Icons.qml                        |  26 +++
-     15 files changed, 1874 insertions(+), 18 deletions(-)
+     components/Anim.qml                              |  10 +
+     components/EspectroDibujo.qml                    | 301 ++++++++++++++++++
+     components/EspectroResplandor.qml                |  15 +
+     components/LupaIcono.qml                         |  44 +++
+     modules/ServiceLoader.qml                        |   1 +
+     modules/background/Visualiser.qml                |  32 +-
+     modules/bar/Bar.qml                              |  20 ++
+     modules/bar/components/OsIcon.qml                |   2 +
+     modules/bar/components/Power.qml                 |   2 +
+     modules/bar/components/StatusIcons.qml           |   7 +
+     modules/bar/components/TrayItem.qml              |   3 +
+     modules/bar/components/workspaces/Workspace.qml  |  81 ++++-
+     modules/bar/components/workspaces/Workspaces.qml |  32 ++
+     modules/bar/popouts/AudioPopout.qml              |  96 ++++++
+     modules/dashboard/Content.qml                    |  25 ++
+     modules/dashboard/Dash.qml                       |  20 ++
+     modules/dock/Dock.qml                            | 321 +++++++++++++++++++
+     modules/dock/DockItem.qml                        | 206 ++++++++++++
+     modules/dock/DockPicker.qml                      | 246 +++++++++++++++
+     modules/dock/DockWindow.qml                      | 467 +++++++++++++++++++++++++++
+     modules/dock/Glass.qml                           | 100 ++++++
+     modules/dock/SizeControl.qml                     |  69 ++++
+     modules/espectro/AppEspectro.qml                 |  60 ++++
+     modules/espectro/Panel.qml                       | 732 +++++++++++++++++++++++++++++++++++++++++++
+     modules/lock/NotifDock.qml                       |  41 ++-
+     modules/lock/NotifGroup.qml                      |  34 +-
+     modules/notifications/Notification.qml           |  10 +-
+     modules/osd/Content.qml                          |  75 ++++-
+     modules/overview/Overview.qml                    | 314 +++++++++++++++++++
+     modules/sidebar/NotifGroup.qml                   |   9 +-
+     services/Audio.qml                               |  85 ++++-
+     services/Espectro.qml                            | 188 +++++++++++
+     services/EstiloAnim.qml                          |  32 ++
+     services/Notifs.qml                              |   1 +
+     services/Sonidos.qml                             | 209 ++++++++++++
+     shell.qml                                        |   6 +
+     utils/Icons.qml                                  |  26 ++
+     37 files changed, 3874 insertions(+), 48 deletions(-)

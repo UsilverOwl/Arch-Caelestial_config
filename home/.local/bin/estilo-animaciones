@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# estilo-animaciones — cambia entre las animaciones al estilo macOS y las de siempre (owl-nest, 2026-12-20).
+#
+#   estilo-animaciones macos      ventanas, escritorios, menús y barra al estilo macOS
+#   estilo-animaciones original   como estaba antes (las «expresivas» de Caelestia, que rebotan)
+#   estilo-animaciones            dice cuál está activo
+#
+# Cómo funciona: escribe UNA palabra en ~/.config/hypr/estilo-animaciones. La leen
+#   · Hyprland  (bloque owl-nest al final de las animaciones de hyprland.lua → animaciones-macos.lua):
+#     se aplica al recargar, que este script hace solo.
+#   · Caelestia (services/EstiloAnim.qml → components/Anim.qml y el efecto lupa de la barra):
+#     lo nota al momento, sin reiniciar nada.
+#
+# Volver al PUNTO DE GUARDADO completo (si algo más no te gusta), en una terminal:
+#   git -C ~/.config/quickshell/caelestia checkout antes-animaciones-macos -- . && reiniciar-shell
+#   y los ajustes de antes están en ~/.config/caelestia/respaldo-antes-animaciones-macos-20261220/
+set -euo pipefail
+
+ARCHIVO="$HOME/.config/hypr/estilo-animaciones"
+
+case "${1:-}" in
+    macos | original)
+        echo "$1" > "$ARCHIVO"
+        hyprctl reload > /dev/null
+        echo "Animaciones: $1"
+        ;;
+    "")
+        echo "Animaciones: $(cat "$ARCHIVO" 2> /dev/null || echo original)"
+        ;;
+    *)
+        echo "Uso: estilo-animaciones [macos|original]" >&2
+        exit 2
+        ;;
+esac

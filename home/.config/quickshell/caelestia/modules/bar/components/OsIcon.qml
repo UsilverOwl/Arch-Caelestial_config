@@ -11,6 +11,8 @@ Item {
     implicitWidth: Math.round(Tokens.font.body.large.pointSize * 1.2)
     implicitHeight: Math.round(Tokens.font.body.large.pointSize * 1.2)
 
+    LupaIcono {} // owl-nest: efecto lupa (estilo macOS)
+
     MouseArea {
         anchors.fill: parent
         cursorShape: Qt.PointingHandCursor

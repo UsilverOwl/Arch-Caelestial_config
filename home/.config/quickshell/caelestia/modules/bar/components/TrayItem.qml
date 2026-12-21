@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell.Services.SystemTray
 import Caelestia.Config
+import qs.components // owl-nest: LupaIcono
 import qs.components.effects
 import qs.services
 import qs.utils
@@ -15,6 +16,8 @@ MouseArea {
     acceptedButtons: Qt.LeftButton | Qt.RightButton
     implicitWidth: Tokens.font.body.small.pointSize * 2
     implicitHeight: Tokens.font.body.small.pointSize * 2
+
+    LupaIcono {} // owl-nest: efecto lupa (estilo macOS)
 
     onClicked: event => {
         if (event.button === Qt.LeftButton)

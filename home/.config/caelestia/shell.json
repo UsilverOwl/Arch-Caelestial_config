@@ -11,14 +11,19 @@
         },
         "transparency": {
             "enabled": true
+        },
+        "anim": {
+            "durations": {
+                "scale": 1.3
+            }
         }
     },
     "background": {
         "visualiser": {
-            "autoHide": false,
+            "autoHide": true,
             "enabled": true
         },
-        "wallpaperEnabled": false
+        "wallpaperEnabled": true
     },
     "bar": {
         "activeWindow": {
@@ -80,12 +85,17 @@
             "activeIndicator": true,
             "activeTrail": true,
             "maxWindowIcons": 5,
-            "occupiedBg": false,
+            "occupiedBg": true,
             "perMonitor": true,
             "showUnoccupied": true,
             "showWindows": true,
             "showWindowsOnSpecialWorkspaces": true,
             "shown": 5
+        },
+        "scrollActions": {
+            "workspaces": true,
+            "volume": true,
+            "brightness": true
         }
     },
     "general": {

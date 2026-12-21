@@ -2395,3 +2395,74 @@ ese repositorio), y GitHub no deja usar la misma llave como llave de la cuenta.
 Solución: una llave aparte para la cuenta, `~/.ssh/github_cuenta`, registrada en
 GitHub → Settings → SSH and GPG keys. `~/dotfiles` la usa por su
 `git config core.sshCommand`; lo demás sigue con la de siempre.
+Si el push vuelve a quejarse, casi siempre es la frase de paso mal escrita: el
+repo usa SOLO esa llave (`ssh -F /dev/null …`), así que ya no cae en la vieja ni
+da el error engañoso.
+
+## Ketcher: dibujar moléculas y sacar su SMILES (20-dic-2026)
+
+**Ketcher** (de EPAM, gratis, código abierto) es un editor de estructuras como
+ChemDraw. Dibujas la molécula y con **Guardar** (o Ctrl+S) eliges el formato:
+SMILES, InChI, MOL, CDXML… También al revés: pegas un SMILES con Ctrl+V y lo dibuja.
+Se abre desde el lanzador (escribe «ketcher») o desde su icono en el dock.
+
+Ketcher es una página web. El script `~/.local/bin/ketcher` la sirve con un
+servidor mínimo de Python que **solo escucha en 127.0.0.1** (tu equipo; nunca la
+red NetBird) y la abre en una ventana de Vivaldi sin pestañas. Lo que dibujas no
+sale del computador; solo usan internet los botones de importar estructuras 3D
+desde PDB o PubChem, y solo si los usas.
+
+| orden | qué hace |
+|---|---|
+| `ketcher` | abre el editor (si falta, lo descarga e instala) |
+| `ketcher --actualizar` | baja la última versión de GitHub y verifica su sha256 |
+| `ketcher --estado` | versión instalada y si el servidor está encendido |
+| `ketcher --parar` | apaga el servidor (también se apaga solo al cerrar sesión) |
+
+- La app vive en `~/.local/share/ketcher/app` (54 MB, NO va al repo de dotfiles:
+  en un equipo nuevo `ketcher` la descarga sola). Puerto: 8771.
+- Para el dock, la ventana se llama `vivaldi-127.0.0.1__index.html-Default`
+  (Vivaldi la nombra según la URL): por eso `ketcher.desktop` lleva ese
+  `StartupWMClass`. Si cambias el puerto o la URL, cambia también esa línea.
+- **Estereoquímica:** dibuja las cuñas. Sin ellas el SMILES sale sin `@`/`@@` y
+  pierdes la información de los centros quirales.
+- **Si un icono nuevo no aparece** en el dock o el lanzador: reinicia la barra con
+  SUPER+SHIFT+R. La barra decide al arrancar en qué carpetas busca iconos, y la
+  de Ketcher (`~/.local/share/icons`) se creó después de que arrancara.
+
+## Espectro del escritorio: app de ajustes (20-dic-2026)
+
+El espectro de música del fondo se personaliza con su propia app, **Espectro**: a la
+izquierda una vista previa en vivo (con tu fondo de pantalla; si no suena nada, una
+demostración) y a la derecha los controles. Cada cambio se aplica al momento, también
+en el escritorio.
+
+- Abrir: lanzador → «Espectro», o `caelestia shell espectro abrir` (Esc o «Listo» cierra).
+- Opciones: forma (barras, espejo, onda, onda rellena, puntos), posición (abajo, arriba,
+  centro), altura de la franja, número de barras, separación, redondeo, grosor de la
+  línea, suavidad, colores (del tema, degradado, arcoíris, un color), opacidad, cristal
+  (las formas dejan ver el fondo desenfocado), resplandor, y «solo con el escritorio vacío».
+- Se guarda en `~/.config/caelestia/espectro.json` (se puede editar a mano: se relee solo).
+- Por comandos: `caelestia shell espectro poner forma onda`, `… poner altura 0.3`,
+  `… restablecer`, `… estado`.
+- Ya no se usan las opciones `background.visualiser` de `shell.json`.
+- El espectro del escritorio se dibuja DETRÁS de las ventanas: para verlo, ve a un
+  escritorio vacío (o desactiva «Solo con el escritorio vacío»).
+
+## Animaciones al estilo macOS (20-dic-2026)
+
+Un interruptor cambia TODO a la vez (ventanas, escritorios, menús y barra):
+
+| orden | qué hace |
+|---|---|
+| `estilo-animaciones macos` | curvas suaves sin rebote, ventanas que «crecen» al abrir, escritorios que se deslizan en horizontal como los Espacios de macOS, y efecto lupa en los iconos de la barra |
+| `estilo-animaciones original` | vuelve a las animaciones de Caelestia de siempre |
+| `estilo-animaciones` | dice cuál está activo |
+
+Guarda una palabra en `~/.config/hypr/estilo-animaciones`. Hyprland la lee al recargar
+(el script recarga solo) y la barra la nota al instante. Las animaciones de ventanas
+están en `~/.config/hypr/animaciones-macos.lua`.
+
+**Punto de guardado** (todo como estaba antes de probar esto, en una terminal):
+`git -C ~/.config/quickshell/caelestia checkout antes-animaciones-macos -- . && reiniciar-shell`.
+Los ajustes de antes están en `~/.config/caelestia/respaldo-antes-animaciones-macos-20261220/`.

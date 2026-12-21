@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# ketcher — editor de estructuras químicas (Ketcher, de EPAM, licencia Apache-2.0)
+# funcionando en local: dibujas la molécula y copias su SMILES / InChI / MOL.
+#
+# Cómo funciona: Ketcher es una página web. Este script la sirve con un servidor
+# web mínimo de Python que SOLO escucha en 127.0.0.1 (tu propio equipo; nunca en
+# la red NetBird ni en la WiFi) y la abre en una ventana de Vivaldi sin pestañas
+# ni barra de direcciones. Lo que dibujas no sale del computador.
+#
+#   ketcher               abre el editor (si no está instalado, lo instala)
+#   ketcher --actualizar  descarga la última versión de GitHub (verifica sha256)
+#   ketcher --parar       apaga el servidor (se apaga solo al cerrar sesión)
+#   ketcher --estado      versión instalada y si el servidor está encendido
+set -euo pipefail
+
+DIR="${XDG_DATA_HOME:-$HOME/.local/share}/ketcher"
+PUERTO=8771
+URL="http://127.0.0.1:$PUERTO/index.html"
+UNIDAD=ketcher-servidor
+API=https://api.github.com/repos/epam/ketcher/releases/latest
+
+aviso() { notify-send -a Ketcher -i ketcher "Ketcher" "$1" 2>/dev/null || true; echo "$1" >&2; }
+
+instalar() {
+    local tmp info nombre url digest version
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' RETURN
+    echo "Buscando la última versión en GitHub…"
+    info=$(curl -fsS "$API")
+    # El paquete con la app ya construida se llama ketcher-standalone-X.Y.Z.zip
+    # (el «ketcher-standalone.zip» sin número es la librería para programadores).
+    read -r nombre url digest < <(python3 -I -c '
+import json, re, sys
+d = json.load(sys.stdin)
+for a in d["assets"]:
+    if re.fullmatch(r"ketcher-standalone-[0-9.]+\.zip", a["name"]):
+        print(a["name"], a["browser_download_url"], a.get("digest") or "-")
+        break
+' <<<"$info") || true
+    [[ -n "${url:-}" ]] || { echo "No encontré el paquete en la última versión." >&2; return 1; }
+    version=${nombre#ketcher-standalone-}; version=${version%.zip}
+    if [[ -f "$DIR/VERSION" && "$(cat "$DIR/VERSION")" == "$version" ]]; then
+        echo "Ya tienes la última versión ($version)."; return 0
+    fi
+    echo "Descargando $nombre…"
+    curl -fL --progress-bar -o "$tmp/$nombre" "$url"
+    if [[ "$digest" == sha256:* ]]; then
+        echo "${digest#sha256:}  $tmp/$nombre" | sha256sum -c --quiet - \
+            || { echo "La suma sha256 NO coincide: no instalo nada." >&2; return 1; }
+        echo "Suma sha256 verificada."
+    else
+        echo "Aviso: GitHub no publicó la suma sha256; no se pudo verificar." >&2
+    fi
+    mkdir -p "$tmp/app"
+    python3 -I -c '
+import sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+malos = [n for n in z.namelist() if n.startswith("/") or ".." in n.split("/")]
+if malos: sys.exit(f"Rutas sospechosas en el zip: {malos[:3]}")
+z.extractall(sys.argv[2])
+' "$tmp/$nombre" "$tmp/app"
+    [[ -f "$tmp/app/index.html" ]] || { echo "El zip no trae index.html." >&2; return 1; }
+    mkdir -p "$DIR"
+    rm -rf "$DIR/app.vieja"
+    [[ -d "$DIR/app" ]] && mv "$DIR/app" "$DIR/app.vieja"
+    mv "$tmp/app" "$DIR/app"
+    echo "$version" > "$DIR/VERSION"
+    rm -rf "$DIR/app.vieja"
+    # Si el servidor estaba encendido, reiniciarlo para que sirva la versión nueva.
+    systemctl --user stop "$UNIDAD" 2>/dev/null || true
+    echo "Ketcher $version instalado en $DIR/app"
+}
+
+encendido() { systemctl --user is-active --quiet "$UNIDAD"; }
+
+encender() {
+    encendido && return 0
+    # Unidad temporal de systemd: muere al cerrar sesión y no deja archivos.
+    systemd-run --user --quiet --collect --unit="$UNIDAD" \
+        -p MemoryMax=300M -p WorkingDirectory="$DIR/app" \
+        python3 -I -m http.server "$PUERTO" --bind 127.0.0.1 --directory "$DIR/app" >/dev/null
+    for _ in $(seq 50); do
+        curl -fsS -o /dev/null "$URL" 2>/dev/null && return 0
+        sleep 0.1
+    done
+    aviso "El servidor no arrancó. Revisa: journalctl --user -u $UNIDAD"
+    return 1
+}
+
+abrir() {
+    if flatpak info com.vivaldi.Vivaldi >/dev/null 2>&1; then
+        # --app abre una ventana limpia, como si fuera un programa aparte. Hyprland
+        # la ve con la clase «vivaldi-127.0.0.1__index.html-Default» (sale de la
+        # URL; Vivaldi ignora --class en estas ventanas): ketcher.desktop la usa
+        # en StartupWMClass para que el dock la reconozca.
+        setsid -f flatpak run com.vivaldi.Vivaldi --app="$URL" >/dev/null 2>&1
+    else
+        setsid -f xdg-open "$URL" >/dev/null 2>&1
+    fi
+}
+
+case "${1:-}" in
+    --actualizar) instalar ;;
+    --parar)      systemctl --user stop "$UNIDAD" 2>/dev/null && echo "Servidor apagado." || echo "No estaba encendido." ;;
+    --estado)
+        echo "Versión: $(cat "$DIR/VERSION" 2>/dev/null || echo 'no instalado')"
+        encendido && echo "Servidor: encendido en $URL" || echo "Servidor: apagado" ;;
+    -h|--help)    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+    "")
+        [[ -f "$DIR/app/index.html" ]] || instalar
+        encender && abrir ;;
+    *) echo "Opción desconocida: $1 (usa --help)" >&2; exit 2 ;;
+esac

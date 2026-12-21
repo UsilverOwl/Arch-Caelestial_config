@@ -11,6 +11,7 @@ import "modules/areapicker"
 import "modules/lock"
 import "modules/overview"
 import "modules/dock" // owl-nest
+import "modules/espectro" // owl-nest
 import QtQuick
 import Quickshell
 import qs.services
@@ -34,6 +35,7 @@ ShellRoot {
     AreaPicker {}
     Overview {}
     Dock {} // owl-nest: dock de cristal líquido
+    AppEspectro {} // owl-nest: app de ajustes del espectro del escritorio
     Lock {
         id: lock
     }

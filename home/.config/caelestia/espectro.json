@@ -1,0 +1,18 @@
+{
+    "activado": true,
+    "altura": 0.36662113724944323,
+    "barras": 115,
+    "color1": "#ffffff",
+    "color2": "#1a1b26",
+    "colores": "degradado",
+    "cristal": true,
+    "forma": "barras",
+    "grosorLinea": 3,
+    "opacidad": 0.5198166063474389,
+    "posicion": "abajo",
+    "redondeo": 0.8537635718262807,
+    "resplandor": false,
+    "separacion": 0.03003201559020039,
+    "soloEscritorioVacio": true,
+    "suavidad": 0.15912966314031182
+}

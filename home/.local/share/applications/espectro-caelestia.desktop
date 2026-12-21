@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Espectro
+GenericName=Ajustes del espectro de sonido del escritorio
+Comment=Forma, colores, altura y suavidad del espectro de música del fondo, con vista previa en vivo
+Exec=caelestia shell espectro abrir
+Icon=com.github.wwmm.easyeffects
+Terminal=false
+Categories=Settings;
+Keywords=visualizador;música;sonido;barras;cava;fondo;

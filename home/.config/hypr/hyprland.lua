@@ -286,6 +286,20 @@ hl.animation({ leaf = "workspacesIn",  enabled = true,  speed = 1.21, bezier = "
 hl.animation({ leaf = "workspacesOut", enabled = true,  speed = 1.94, bezier = "almostLinear", style = "fade" })
 hl.animation({ leaf = "zoomFactor",    enabled = true,  speed = 7,    bezier = "quick" })
 
+-- owl-nest (2026-12-20): estilo de animaciones intercambiable. `estilo-animaciones macos|original`
+-- escribe una palabra en ~/.config/hypr/estilo-animaciones. Con «macos» se cargan las de
+-- animaciones-macos.lua ENCIMA de las de arriba; con «original» (o sin archivo) quedan las de arriba.
+do
+  local home = os.getenv("HOME")
+  local f = io.open(home .. "/.config/hypr/estilo-animaciones", "r")
+  local estilo = f and f:read("*l") or "original"
+  if f then f:close() end
+  if estilo == "macos" then
+    local ok, err = pcall(dofile, home .. "/.config/hypr/animaciones-macos.lua")
+    if not ok then print("animaciones-macos.lua falló: " .. tostring(err)) end
+  end
+end
+
 -- Ref https://wiki.hypr.land/Configuring/Basics/Workspace-Rules/
 -- "Smart gaps" / "No gaps when only"
 -- uncomment all if you wish to use that.

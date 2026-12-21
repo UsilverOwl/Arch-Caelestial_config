@@ -3,6 +3,8 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Quickshell // owl-nest: iconos de las apps
+import Quickshell.Widgets // owl-nest: IconImage
 import Quickshell.Services.Pipewire
 import Caelestia.Config
 import Caelestia.I18n
@@ -99,6 +101,100 @@ Item {
 
                 value: Audio.volume
                 onInteraction: value => Audio.setVolume(value)
+            }
+        }
+
+        // owl-nest (2026-12-20): el volumen de CADA aplicación que está sonando, como EarTrumpet en
+        // Windows. La lógica ya existía en el servicio Audio (streams, setStreamVolume/Muted, la usa la
+        // página de ajustes): aquí solo se trae al menú de la barra. Clic en el altavoz = silenciar
+        // solo esa app; rueda del ratón sobre su barra = ±5 %.
+        StyledText {
+            Layout.topMargin: Tokens.spacing.medium
+            visible: Audio.appKeys.length > 0
+            text: Tr.tr("App volumes")
+            font: Tokens.font.body.builders.medium.weight(Font.Medium).build()
+        }
+
+        Repeater {
+            model: Audio.appKeys
+
+            ColumnLayout {
+                id: app
+
+                required property string modelData // clave de la app (ver Audio.appKeys)
+
+                readonly property bool silenciada: Audio.appMuted(modelData)
+                readonly property real volumen: Audio.appVolume(modelData)
+                readonly property string icono: Audio.appIcon(modelData)
+
+                Layout.fillWidth: true
+                spacing: 0
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Tokens.spacing.small
+
+                    Item {
+                        implicitWidth: 22
+                        implicitHeight: 22
+
+                        IconImage {
+                            anchors.fill: parent
+                            visible: app.icono !== ""
+                            source: app.icono
+                            asynchronous: true
+                            opacity: app.silenciada ? 0.4 : 1
+                        }
+
+                        MaterialIcon {
+                            anchors.centerIn: parent
+                            visible: app.icono === ""
+                            text: "music_note"
+                            color: Colours.palette.m3onSurfaceVariant
+                        }
+                    }
+
+                    StyledText {
+                        Layout.fillWidth: true
+                        text: Audio.appName(app.modelData)
+                        elide: Text.ElideRight
+                        color: app.silenciada ? Colours.palette.m3outline : Colours.palette.m3onSurface
+                    }
+
+                    StyledText {
+                        text: app.silenciada ? "—" : `${Math.round(app.volumen * 100)}%`
+                        color: Colours.palette.m3onSurfaceVariant
+                        font: Tokens.font.body.small
+                    }
+
+                    IconButton {
+                        type: IconButton.Text
+                        icon: app.silenciada ? "volume_off" : "volume_up"
+                        onClicked: Audio.setAppMuted(app.modelData, !app.silenciada)
+                    }
+                }
+
+                CustomMouseArea {
+                    Layout.fillWidth: true
+                    implicitHeight: Tokens.padding.medium * 2.5
+
+                    onWheel: event => {
+                        if (event.angleDelta.y > 0)
+                            Audio.setAppVolume(app.modelData, app.volumen + 0.05);
+                        else if (event.angleDelta.y < 0)
+                            Audio.setAppVolume(app.modelData, app.volumen - 0.05);
+                    }
+
+                    StyledSlider {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        implicitHeight: parent.implicitHeight
+                        opacity: app.silenciada ? 0.5 : 1
+
+                        value: app.volumen
+                        onInteraction: value => Audio.setAppVolume(app.modelData, value)
+                    }
+                }
             }
         }
 

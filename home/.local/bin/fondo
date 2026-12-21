@@ -1,5 +1,6 @@
 #!/bin/bash
 # Selector de fondo de pantalla (videos animados o imágenes), con miniaturas.
+# Imágenes → fondo de Caelestia; vídeos y GIF → mpvpaper (ver más abajo).
 #   fondo              → abre un menú con vista previa para elegir
 #   fondo --restaurar  → vuelve a poner el último elegido (arranque / tras un corte de pantalla)
 # Pon tus fondos en ~/.local/share/wallpapers (videos) o ~/Pictures/Wallpapers (imágenes o videos).
@@ -10,10 +11,51 @@ DIRS=("$HOME/.local/share/wallpapers" "$HOME/Imágenes/Fondos" "$HOME/Pictures/W
 ESTADO="$HOME/.local/state/fondo-actual"
 MINI="$HOME/.cache/fondo-miniaturas"
 POR_DEFECTO="$HOME/.local/share/wallpapers/monochrome-daydreams.mp4"
+# Ruta del fondo que dibuja Caelestia (la escribe «caelestia wallpaper -f»)
+CAELESTIA_RUTA="$HOME/.local/state/caelestia/wallpaper/path.txt"
+
+# 2026-12-20 — LAS IMÁGENES LAS DIBUJA CAELESTIA, NO MPVPAPER. mpvpaper es un
+# reproductor de vídeo: para enseñar una imagen fija usaba el mismo camino del
+# driver amdgpu que provocó el Oops del 2026-12-01 (al liberar un búfer de la
+# gráfica), y seguía corriendo cuando llegó el segundo fallo de memoria del
+# kernel (2026-12-20). Caelestia tiene su propio fondo: una imagen normal, sin
+# reproductor. mpvpaper queda solo para vídeos y GIF.
+# El esquema de colores NO cambia: es fijo (catppuccin), y «-N» impide que
+# Caelestia pase solo de modo claro a oscuro según los colores de la imagen.
+
+# Enciende/apaga el fondo propio de Caelestia (background.wallpaperEnabled en
+# shell.json; Caelestia relee ese archivo en vivo). Con un vídeo tiene que ir
+# APAGADO: así la capa de Caelestia queda transparente encima de mpvpaper.
+caelestia_fondo() {   # $1 = true | false
+    python3 -I - "$1" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path.home() / ".config/caelestia/shell.json"
+d = json.loads(p.read_text())
+quiere = sys.argv[1] == "true"
+bg = d.setdefault("background", {})
+if bg.get("wallpaperEnabled") is not quiere:
+    bg["wallpaperEnabled"] = quiere
+    p.write_text(json.dumps(d, indent=4, ensure_ascii=False) + "\n")
+PY
+}
 
 poner() {
     local f="$1"
     [[ -f $f ]] || { notify-send "Fondo" "No existe: $f"; exit 1; }
+    case "${f,,}" in
+        *.jpg|*.jpeg|*.png|*.webp)
+            # Imagen → Caelestia. Sin mpvpaper (ni su vigilante) de por medio.
+            pkill -x mpvpaper; pkill -x mpvpaper-holder
+            caelestia_fondo true
+            # Solo si cambia: «caelestia wallpaper» también lanza el gancho de
+            # tema (tema-qt), y --restaurar corre en cada arranque y reinicio.
+            if [[ "$(cat "$CAELESTIA_RUTA" 2>/dev/null)" != "$f" ]]; then
+                caelestia wallpaper -f "$f" -N >/dev/null 2>&1
+            fi
+            mkdir -p "$(dirname "$ESTADO")"; echo "$f" > "$ESTADO"
+            return ;;
+    esac
+    caelestia_fondo false
     # Hay que matar también el vigilante: con «-s», mpvpaper deja un proceso
     # «mpvpaper-holder» que lo revive al destaparse el fondo. Si solo se mata
     # mpvpaper, el vigilante resucita el viejo y se acumulan fondos: tres
@@ -30,9 +72,6 @@ poner() {
     # pantalla ya cuesta 0 W: lo único que aporta es el parpadeo. Por eso las
     # imágenes se lanzan sin ninguna bandera de ahorro.
     case "${f,,}" in
-        *.jpg|*.jpeg|*.png|*.webp)
-            opts='no-audio loop image-display-duration=inf'
-            banderas=() ;;
         *.gif)
             opts='no-audio loop'
             banderas=(-p -a MAX) ;;

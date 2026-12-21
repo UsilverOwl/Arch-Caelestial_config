@@ -15,7 +15,9 @@ Item {
     required property ShellScreen screen
     required property Item wallpaper
 
-    readonly property bool shouldBeActive: Config.background.visualiser.enabled && (!Config.background.visualiser.autoHide || (Hypr.monitorFor(screen)?.activeWorkspace?.toplevels?.values.every(t => t.lastIpcObject?.floating) ?? true))
+    // owl-nest (2026-12-20): los ajustes salen de la app «Espectro» (services/Espectro.qml →
+    // ~/.config/caelestia/espectro.json), no de background.visualiser de shell.json.
+    readonly property bool shouldBeActive: Espectro.cfg.activado && (!Espectro.cfg.soloEscritorioVacio || (Hypr.monitorFor(screen)?.activeWorkspace?.toplevels?.values.every(t => t.lastIpcObject?.floating) ?? true))
     property real offset: shouldBeActive ? 0 : screen.height * 0.2
 
     opacity: shouldBeActive ? 1 : 0
@@ -23,7 +25,7 @@ Item {
     Loader {
         asynchronous: true
         anchors.fill: parent
-        active: root.opacity > 0 && Config.background.visualiser.blur
+        active: root.opacity > 0 && Espectro.cfg.cristal // owl-nest
 
         sourceComponent: MultiEffect {
             source: root.wallpaper
@@ -34,6 +36,12 @@ Item {
             blurMax: 32
             autoPaddingEnabled: false
         }
+    }
+
+    // owl-nest: halo del espectro, fuera de la máscara del cristal (ver EspectroResplandor.qml)
+    EspectroResplandor {
+        anchors.fill: wrapper
+        source: wrapper
     }
 
     Item {
@@ -55,28 +63,18 @@ Item {
                     service: Audio.cava
                 }
 
-                VisualiserBars {
-                    id: bars
-
+                // owl-nest: el mismo dibujo que la vista previa de la app «Espectro» (anima él solo)
+                EspectroDibujo {
                     anchors.fill: parent
                     anchors.margins: Config.border.thickness
-                    anchors.leftMargin: (ShellState.componentsFor(root.screen)?.bar?.exclusiveZone ?? 0) + Tokens.spacing.small * Config.background.visualiser.spacing
+                    anchors.leftMargin: (ShellState.componentsFor(root.screen)?.bar?.exclusiveZone ?? 0) + Tokens.spacing.small
 
-                    values: Audio.cava.values
-                    primaryColor: Qt.alpha(Colours.palette.m3primary, 0.7)
-                    secondaryColor: Qt.alpha(Colours.palette.m3inversePrimary, 0.7)
-                    rounding: Tokens.rounding.medium * Config.background.visualiser.rounding
-                    spacing: Tokens.spacing.extraSmall * Config.background.visualiser.spacing
-                    animationDuration: Tokens.anim.durations.normal
+                    valores: Audio.cava.values
+                    activo: root.opacity > 0
 
                     Behavior on anchors.leftMargin {
                         Anim {}
                     }
-                }
-
-                FrameAnimation {
-                    running: root.opacity > 0 && !bars.settled
-                    onTriggered: bars.advance(frameTime)
                 }
             }
         }

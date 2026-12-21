@@ -19,6 +19,89 @@ Singleton {
     property list<PwNode> sources: []
     property list<PwNode> streams: []
 
+    // owl-nest (2026-12-20): solo las apps que REPRODUCEN sonido. «streams» trae también entradas y
+    // cadenas de filtros (el «Micrófono limpio» de RNNoise es un Stream/Input con node.link-group).
+    // Lo usan el menú de audio de la barra y el mezclador de la barra de volumen de la derecha.
+    readonly property var appStreams: streams.filter(s => s?.properties?.["media.class"] === "Stream/Output/Audio" && !s?.properties?.["node.link-group"])
+
+    // owl-nest: una app puede abrir VARIOS streams a la vez (Spotify abre dos). Como EarTrumpet, el
+    // mezclador muestra una fila por APP: se agrupan por nombre de la app (en minúsculas), que es lo
+    // único que traen todos sus streams; si falta, el binario o el nombre del nodo.
+    function streamAppKey(stream: PwNode): string {
+        const p = stream?.properties ?? {};
+        return String(p["application.name"] || p["application.process.binary"] || p["node.name"] || stream?.id || "").toLowerCase();
+    }
+
+    readonly property var appKeys: {
+        const claves = [];
+        for (const s of appStreams) {
+            const k = streamAppKey(s);
+            if (!claves.includes(k))
+                claves.push(k);
+        }
+        return claves;
+    }
+
+    function appStreamsFor(key: string): var {
+        return appStreams.filter(s => streamAppKey(s) === key);
+    }
+
+    function appName(key: string): string {
+        const s = appStreamsFor(key)[0];
+        return s ? getStreamName(s) : key;
+    }
+
+    function appVolume(key: string): real {
+        const s = appStreamsFor(key)[0];
+        return s ? getStreamVolume(s) : 0;
+    }
+
+    function appMuted(key: string): bool {
+        const lista = appStreamsFor(key);
+        return lista.length > 0 && lista.every(s => getStreamMuted(s));
+    }
+
+    function setAppVolume(key: string, volume: real): void {
+        for (const s of appStreamsFor(key))
+            setStreamVolume(s, volume);
+    }
+
+    function setAppMuted(key: string, muted: bool): void {
+        for (const s of appStreamsFor(key))
+            setStreamMuted(s, muted);
+    }
+
+    function appIcon(key: string): string {
+        for (const s of appStreamsFor(key)) {
+            const i = streamIcon(s);
+            if (i)
+                return i;
+        }
+        return "";
+    }
+
+    // owl-nest: icono de la app dueña de un stream ("" si no se encuentra). Prueba, en orden: el icono
+    // que declara, el id de Flatpak (com.spotify.Client), su binario, su nombre y el nombre del nodo;
+    // cada uno primero en el tema de iconos y luego en su ficha .desktop.
+    function streamIcon(stream: PwNode): string {
+        const p = stream?.properties ?? {};
+        const nombres = [p["application.icon-name"], p["pipewire.access.portal.app_id"], p["flatpak.app-id"], p["application.id"], p["application.process.binary"], p["application.name"], p["node.name"]];
+        for (const n0 of nombres) {
+            if (!n0)
+                continue;
+            for (const n of [n0, String(n0).toLowerCase()]) {
+                const directo = Quickshell.iconPath(n, true);
+                if (directo)
+                    return directo;
+                const e = DesktopEntries.heuristicLookup(n);
+                const deFicha = e?.icon ? Quickshell.iconPath(e.icon, true) : "";
+                if (deFicha)
+                    return deFicha;
+            }
+        }
+        return "";
+    }
+
     readonly property PwNode sink: Pipewire.defaultAudioSink
     readonly property PwNode source: Pipewire.defaultAudioSource
 
@@ -176,7 +259,7 @@ Singleton {
     CavaProvider {
         id: cava
 
-        bars: GlobalConfig.services.visualiserBars
+        bars: GlobalConfig.services.visualiserBars // owl-nest: fijo; la app «Espectro» reparte estos niveles en sus barras
     }
 
     BeatTracker {

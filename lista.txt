@@ -15,11 +15,16 @@
 .config/hypr/hypridle.conf
 .config/hypr/hyprsunset.conf
 .config/hypr/scheme/current.lua
+# Animaciones estilo macOS (se activan/desactivan con `estilo-animaciones macos|original`)
+.config/hypr/animaciones-macos.lua
+.config/hypr/estilo-animaciones
 
 # --- Caelestia (configuración y la versión modificada del shell) ---
 .config/caelestia/shell.json
 .config/caelestia/cli.json
 .config/caelestia/dock.json
+.config/caelestia/espectro.json
+.config/caelestia/sonidos.json
 .config/caelestia/monitors/
 .config/quickshell/caelestia/
 
@@ -60,6 +65,7 @@
 .local/bin/candado
 .local/bin/comprobar-eac
 .local/bin/daily-tasks-sync
+.local/bin/estilo-animaciones
 .local/bin/estado-candado
 .local/bin/exportar-escritorio
 .local/bin/fondo
@@ -67,6 +73,7 @@
 .local/bin/frase-gromacs
 .local/bin/grabar
 .local/bin/grabar-salvapantallas
+.local/bin/ketcher
 .local/bin/lanzador
 .local/bin/luz-auto
 .local/bin/medir-cortes
@@ -77,6 +84,7 @@
 .local/bin/pantalla-modo
 .local/bin/pantalla-vigia
 .local/bin/portal
+.local/bin/preparar-memtest
 .local/bin/proyectar
 .local/bin/pymol-docking
 .local/bin/refresco-auto
@@ -92,6 +100,17 @@
 .local/bin/ventanas
 .local/bin/vigilar-ventanas
 .local/bin/vmd
+
+# --- Ketcher: entrada del lanzador e icono (la app, 54 MB, la descarga «ketcher» sola) ---
+.local/share/applications/ketcher.desktop
+.local/share/icons/hicolor/128x128/apps/ketcher.png
+.local/share/icons/hicolor/256x256/apps/ketcher.png
+
+# --- Espectro (visualizador del fondo): entrada del lanzador para su app de ajustes ---
+.local/share/applications/espectro-caelestia.desktop
+
+# --- Icono de terminal en vez del gato de kitty (enlaces a un icono de Papirus) ---
+.local/share/icons/Papirus-Light/
 
 # --- Guía (va a docs/ para que se vea en GitHub) ---
 caelestia-hyprland-guia.md   docs/caelestia-hyprland-guia.md

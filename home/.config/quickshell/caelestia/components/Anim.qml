@@ -1,5 +1,6 @@
 import QtQuick
 import Caelestia.Config
+import qs.services // owl-nest: EstiloAnim
 
 NumberAnimation {
     enum Type {
@@ -43,6 +44,15 @@ NumberAnimation {
         return Tokens.anim.durations[types[idx]];
     }
     easing: {
+        // owl-nest (2026-12-20): estilo macOS (`estilo-animaciones macos`). Las curvas «expresivas» de
+        // Material 3 rebotan; macOS arranca rápido y frena suave, sin rebote: el movimiento usa la
+        // desaceleración enfatizada y los fundidos la curva estándar. Con «original», lo de siempre.
+        if (EstiloAnim.macos) {
+            if (type === Anim.FastEffects || type === Anim.DefaultEffects || type === Anim.SlowEffects)
+                return Tokens.anim.standard;
+            return Tokens.anim.emphasizedDecel;
+        }
+
         if (type === Anim.FastSpatial)
             return Tokens.anim.expressiveFastSpatial;
         if (type === Anim.DefaultSpatial)

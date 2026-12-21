@@ -103,6 +103,26 @@ ColumnLayout {
 
     spacing: Tokens.spacing.medium
 
+    // owl-nest (2026-12-20): con `estilo-animaciones macos`, publica dónde está el ratón sobre la barra
+    // para el efecto lupa de los iconos (components/LupaIcono.qml). Pasivo: no quita ningún clic.
+    HoverHandler {
+        id: lupaHover
+
+        enabled: EstiloAnim.macos
+        onHoveredChanged: {
+            EstiloAnim.lupaActiva = hovered;
+            if (hovered)
+                EstiloAnim.lupaVentana = root.Window.window;
+        }
+    }
+
+    Binding {
+        target: EstiloAnim
+        property: "lupaY"
+        value: lupaHover.point.scenePosition.y
+        when: lupaHover.hovered
+    }
+
     Repeater {
         id: repeater
 

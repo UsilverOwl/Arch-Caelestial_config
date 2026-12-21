@@ -147,6 +147,13 @@ StyledRect {
     }
 
     component EntryWrapper: Item {
+        id: envoltura
+
+        // owl-nest: efecto lupa (estilo macOS). Va como propiedad y no como hija: «children: item» la borraría
+        readonly property LupaIcono lupa: LupaIcono {
+            objetivo: envoltura
+        }
+
         required property var modelData
         required property int index
         property int margin: root.spacing / 2

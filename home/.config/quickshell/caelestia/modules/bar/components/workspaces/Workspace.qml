@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Hyprland
+import Quickshell.Widgets // owl-nest: IconImage para los iconos reales de las apps
 import M3Shapes
 import Caelestia.Components
 import Caelestia.Config
@@ -31,6 +32,7 @@ Item {
     readonly property bool isOccupied: toplevels.length > 0
     readonly property bool hasWindows: isOccupied && showWindows && Config.bar.workspaces.maxWindowIcons > 0
     readonly property bool focused: activeWsId === ws
+    readonly property Item windowsItem: windows // owl-nest: lo copia Workspaces.qml encima de la píldora
     readonly property list<int> focusedShapeList: [MaterialShape.Slanted, MaterialShape.Oval, MaterialShape.Pill, MaterialShape.Triangle, MaterialShape.Arrow, MaterialShape.Diamond, MaterialShape.Pentagon, MaterialShape.Gem, MaterialShape.VerySunny, MaterialShape.Sunny, MaterialShape.Cookie4Sided, MaterialShape.Cookie6Sided, MaterialShape.Cookie7Sided, MaterialShape.Cookie9Sided, MaterialShape.Cookie12Sided, MaterialShape.Clover4Leaf, MaterialShape.SoftBurst, MaterialShape.Ghostish]
 
     property color offMonitorColour: Colours.palette.m3outlineVariant
@@ -212,24 +214,87 @@ Item {
                 cullDelegates: false
                 removeDuration: Tokens.anim.durations.expressiveDefaultEffects
 
+                // owl-nest: UN icono por app, no uno por ventana. El modelo son las clases distintas
+                // (cadenas: ScriptModel las compara por valor, así los iconos no se recrean en cada
+                // cambio de título); el número de ventanas se cuenta en el propio icono.
                 model: ScriptModel {
                     values: {
-                        const windows = root.toplevels;
+                        const clases = [];
+                        for (const t of root.toplevels) {
+                            const c = t.lastIpcObject?.class ?? "";
+                            if (!clases.includes(c))
+                                clases.push(c);
+                        }
                         const maxIcons = root.Config.bar.workspaces.maxWindowIcons;
-                        return maxIcons > 0 ? windows.slice(0, maxIcons) : windows;
+                        return maxIcons > 0 ? clases.slice(0, maxIcons) : clases;
                     }
                 }
 
-                delegate: MaterialIcon {
+                // owl-nest: el icono REAL de cada app (el mismo que en el dock), no el símbolo
+                // genérico por categoría. Si la ventana no tiene .desktop, vuelve al símbolo de antes.
+                // Con 2 o más ventanas de la misma app, puntos debajo (hasta 4), como en el dock.
+                delegate: Item {
                     id: win
 
-                    required property var modelData
+                    required property string modelData
                     required property int index // Needed, LazyListView will fail to set it if it doesn't exist
 
-                    grade: 0
-                    horizontalAlignment: Text.AlignHCenter
-                    text: Icons.getAppCategoryIcon(modelData.lastIpcObject.class, "terminal")
-                    color: root.onOtherMonitor ? root.offMonitorColour : Colours.palette.m3onSurfaceVariant
+                    readonly property int ventanas: root.toplevels.filter(t => (t.lastIpcObject?.class ?? "") === modelData).length
+                    readonly property string appIcon: {
+                        const entry = DesktopEntries.heuristicLookup(modelData);
+                        return entry?.icon ? Quickshell.iconPath(entry.icon, true) : "";
+                    }
+
+                    anchors.left: parent?.left
+                    anchors.right: parent?.right
+                    implicitHeight: Math.max(fallbackIcon.implicitHeight, appImage.implicitSize + 4) + (puntos.visible ? puntos.height + 2 : 0)
+
+                    LupaIcono {} // owl-nest: efecto lupa (estilo macOS)
+
+                    IconImage {
+                        id: appImage
+
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.top: parent.top
+                        anchors.topMargin: 2
+                        visible: win.appIcon !== ""
+                        implicitSize: Math.round(fallbackIcon.implicitHeight * 0.95)
+                        source: win.appIcon
+                        asynchronous: true
+                        opacity: root.onOtherMonitor ? 0.45 : 1
+                    }
+
+                    MaterialIcon {
+                        id: fallbackIcon
+
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.top: parent.top
+                        visible: win.appIcon === ""
+                        grade: 0
+                        text: Icons.getAppCategoryIcon(win.modelData, "terminal")
+                        color: root.onOtherMonitor ? root.offMonitorColour : root.focused ? Colours.palette.m3onPrimary : Colours.palette.m3onSurfaceVariant
+                    }
+
+                    Row {
+                        id: puntos
+
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.top: appImage.visible ? appImage.bottom : fallbackIcon.bottom
+                        anchors.topMargin: 2
+                        spacing: 2
+                        visible: win.ventanas > 1
+
+                        Repeater {
+                            model: Math.min(win.ventanas, 4)
+
+                            Rectangle {
+                                implicitWidth: 3
+                                implicitHeight: 3
+                                radius: 1.5
+                                color: root.focused ? Colours.palette.m3onPrimary : Colours.palette.m3onSurfaceVariant
+                            }
+                        }
+                    }
 
                     opacity: LazyListView.adding || LazyListView.removing ? 0 : 1
 

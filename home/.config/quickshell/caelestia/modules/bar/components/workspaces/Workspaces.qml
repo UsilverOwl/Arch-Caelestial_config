@@ -169,6 +169,38 @@ StyledClippingRect {
             }
         }
 
+        // owl-nest: la píldora del escritorio activo repinta TODO lo que cubre de un solo color
+        // (Colouriser), así que los iconos de las apps salían como siluetas blancas. Esta copia
+        // de los iconos de ese escritorio, con sus colores reales, va ENCIMA de la píldora: el
+        // azul sigue marcando el escritorio y los iconos conservan su color.
+        ShaderEffectSource {
+            id: iconosActivos
+
+            readonly property Workspace wsActivo: {
+                workspaces.itemsDirty;
+                return workspaces.itemAtIndex(root.activeWsIdx) as Workspace;
+            }
+            readonly property Item fuente: wsActivo?.windowsItem ?? null
+
+            visible: Config.bar.workspaces.activeIndicator && fuente !== null && fuente.visible && fuente.height > 0
+            sourceItem: visible ? fuente : null
+            hideSource: false
+            live: true
+
+            // mapToItem no avisa cuando algo se mueve: estas lecturas lo recalculan cuando
+            // cambia la posición del escritorio, la del bloque de iconos o el desplazamiento.
+            x: {
+                wsActivo?.x; fuente?.x; workspaces.x; workspaces.width;
+                return fuente ? fuente.mapToItem(parent, 0, 0).x : 0;
+            }
+            y: {
+                wsActivo?.y; fuente?.y; fuente?.height; workspaces.y; workspaces.contentY;
+                return fuente ? fuente.mapToItem(parent, 0, 0).y : 0;
+            }
+            width: fuente?.width ?? 0
+            height: fuente?.height ?? 0
+        }
+
         MouseArea {
             anchors.fill: workspaces
             onClicked: event => {

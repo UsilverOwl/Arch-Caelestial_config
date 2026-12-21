@@ -47,6 +47,7 @@ linux-cachyos-eac
 linux-firmware
 llama-cpp
 mangohud
+memtest86+-efi
 mesa-utils
 mkinitcpio
 mpvpaper
@@ -57,6 +58,7 @@ noise-suppression-for-voice
 nvtop
 opencl-mesa
 otf-font-awesome
+pacman-contrib
 papirus-icon-theme
 paru
 pavucontrol

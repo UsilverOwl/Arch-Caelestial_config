@@ -100,6 +100,7 @@ Singleton {
                 notification: notif
             });
             root.list = [comp, ...root.list];
+            Sonidos.notificacion(notif, props.dnd); // owl-nest: sonido al llegar (services/Sonidos.qml)
         }
     }
 

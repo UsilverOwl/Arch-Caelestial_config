@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Ketcher
+GenericName=Editor de estructuras químicas
+Comment=Dibuja moléculas y copia su SMILES, InChI o MOL (funciona sin internet)
+Exec=/home/USUARIO/.local/bin/ketcher
+Icon=ketcher
+Terminal=false
+Categories=Science;Chemistry;
+Keywords=química;quimica;molécula;molecula;SMILES;InChI;MOL;estructura;dibujar;ChemDraw;
+StartupWMClass=vivaldi-127.0.0.1__index.html-Default
